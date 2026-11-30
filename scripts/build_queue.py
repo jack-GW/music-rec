@@ -16,28 +16,39 @@ from rapidfuzz import fuzz
 from musicrec.deezer import album_tracks, match_album, match_track, norm
 from musicrec.load import ROOT, load_ratings
 from musicrec.match import Index, base_key
+from musicrec.recommender import Recommender
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--n", type=int, default=400)
+ap.add_argument("--user", default="default")
+ap.add_argument("--min-ratings", type=int, default=8, help="skip albums with fewer community ratings than this")
 args = ap.parse_args()
 
 A = pd.read_parquet(ROOT / "data/external/aoty/albums.parquet")
-S = pd.read_parquet(ROOT / "data/processed/aoty_cf_scores.parquet")
-A = A.merge(S, on="item")
+rec = Recommender(args.user)
+A["cf"] = rec.predict()  # the listener's taste model, scored over every album in the catalogue
+A["rated"] = A["item"].isin(rec.rated)
 files = sorted(glob.glob(str(ROOT / "data/cache/rerank2/pred*.csv")))
 if files:
     A = A.merge(pd.concat([pd.read_csv(f) for f in files]).rename(columns={"pred": "claude"}), on="item", how="left")
 else:
     A = A.assign(claude=np.nan, best_song=np.nan, reason=np.nan)
-# blend weights fitted on held-out ratings (see README): 0.71 * claude + 0.40 * cf - 0.80
-A["score"] = np.where(A.claude.notna(), 0.71 * A.claude + 0.40 * A.cf - 0.80, A.cf - 0.6)
-r = load_ratings()
-rated_artists = {norm(a) for a in r.artist_latin} | {norm(a) for a in r.artist}
+# same blend the app uses: the taste model, plus the optional knowledge re-rank where one exists.
+# Albums without a re-rank are shaded down slightly: the model alone is a little over-confident on them.
+A["score"] = np.where(A.claude.notna(), 0.6 * A.claude + 0.4 * A.cf, A.cf - 0.4)
+known = A[A.rated]
+rated_artists = {norm(a) for a in known.artist}
 # an alternate edition, remix or re-recording of something already rated is not a discovery
-rated_base = {base_key(a, t) for a, t in zip(r.artist_latin, r.title)} | {base_key(a, t) for a, t in zip(r.artist, r.title)}
+rated_base = {base_key(a, t) for a, t in zip(known.artist, known.title)}
+try:  # ratings that could not be matched to the catalogue still count as heard
+    r = load_ratings()
+    rated_artists |= {norm(a) for a in r.artist_latin} | {norm(a) for a in r.artist}
+    rated_base |= {base_key(a, t) for a, t in zip(r.artist_latin, r.title)} | {base_key(a, t) for a, t in zip(r.artist, r.title)}
+except FileNotFoundError:
+    pass
 A["rated"] |= [base_key(a, t) in rated_base for a, t in zip(A.artist, A.title)]
 A["rated"] |= A.reason.astype(str).str.contains(r"already rated|you already|same album|same record|re-recording|pairs .* with", case=False, regex=True)
-top = A[(~A.rated) & (A.n >= 8)].sort_values("score", ascending=False).head(args.n)
+top = A[(~A.rated) & (A.n >= args.min_ratings)].sort_values("score", ascending=False).head(args.n)
 
 
 CACHE = ROOT / "data/cache/queue_resolve.json"
