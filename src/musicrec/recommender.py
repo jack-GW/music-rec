@@ -66,3 +66,15 @@ class Recommender:
     def predict(self, items=None) -> np.ndarray:
         V = self.V if items is None else self.V[np.asarray(items, dtype=np.int64)]
         return V @ self.w + self.b
+
+
+def shrink(pred, n, centre: float, k: float = 15.0, unknown: float = 0.7):
+    """Pull a prediction towards the listener's average when few people have rated the album.
+
+    A vector learned from 19 enthusiastic raters is much less certain than one learned from 900.
+    `n` is the number of community ratings (NaN when the album has none and was placed by the
+    text tower, in which case a fixed factor applies).
+    """
+    n = np.asarray(n, dtype=np.float64)
+    f = np.where(np.isnan(n), unknown, n / (n + k))
+    return centre + (np.asarray(pred) - centre) * f

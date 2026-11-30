@@ -178,8 +178,10 @@ def main(tag: str = "eval", holdout: str = "", steps: int = 6000, hybrid: str = 
     buf = io.BytesIO()
     np.savez(buf, user=R.user.to_numpy(np.int64), item=R["item"].to_numpy(np.int64), z=R.z.to_numpy(np.float32), users=users, cold=cold)
     extra = {"rated": json.loads((ROOT / "data/cache/llm_eval/texts.json").read_text())}
-    if encode_all:
-        extra["cand"] = json.loads((ROOT / "data/cache/cand/texts.json").read_text())
+    if encode_all:  # a production run also places every crawled album that the rating data does not cover
+        dz = ROOT / "data/cache/dz/texts.json"
+        if dz.exists():
+            extra["dz"] = json.loads(dz.read_text())
     res = finetune.remote(buf.getvalue(), texts, A.genres.fillna("").tolist(), extra, tag, model_name, steps, encode_all=encode_all)
     Path(ROOT / f"data/cache/finetune_{tag}.json").write_text(json.dumps(res, indent=1))
     print(json.dumps(res["log"][-1]), "| minutes:", res["minutes"])

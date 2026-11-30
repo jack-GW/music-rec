@@ -67,6 +67,13 @@
   nav button:hover { transform: translate(-2px, -2px); box-shadow: 3px 3px 0 var(--ink); }
   nav button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
   nav .gap { flex: 1; }
+  .dial { display: flex; align-items: center; gap: 10px; font: 500 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; border: 1.5px solid var(--ink); padding: 5px 12px; }
+  .dial output { min-width: 9ch; color: var(--hot); }
+  .dial input { -webkit-appearance: none; appearance: none; width: 84px; height: 14px; background: transparent; cursor: pointer; }
+  .dial input::-webkit-slider-runnable-track { height: 2px; background: var(--ink); }
+  .dial input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -5px; background: var(--hot); border: 1.5px solid var(--ink); }
+  .dial input::-moz-range-track { height: 2px; background: var(--ink); }
+  .dial input::-moz-range-thumb { width: 10px; height: 10px; border-radius: 0; background: var(--hot); border: 1.5px solid var(--ink); }
 
   .stage {
     position: relative; z-index: 2;
@@ -212,6 +219,10 @@
   <button data-f="catalogue" aria-pressed="false">Model picks</button>
   <button data-f="fresh" aria-pressed="false">New releases</button>
   <span class="gap"></span>
+  <label class="dial" title="How far from the well-known canon to dig">Dig
+    <input id="dig" type="range" min="0" max="3" step="1" value="0" aria-label="How far from the canon to dig">
+    <output id="dig-label">anything</output>
+  </label>
   <button id="new-only" aria-pressed="false">New artists only</button>
 </nav>
 
@@ -264,14 +275,21 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const S = { items: [], stats: { liked: 0, passed: 0, rated: 0 }, filter: "all", newOnly: false, auto: false, busy: false, skipped: new Set() };
+const S = { items: [], stats: { liked: 0, passed: 0, rated: 0 }, filter: "all", newOnly: false, dig: 0, auto: false, busy: false, skipped: new Set() };
 const audio = $("audio");
 const SRC = { songs: "Song pick", deepcuts: "Deep cut", gaps: "Gap in your listening", catalogue: "Model pick", fresh: "New release" };
 const big = u => (u || "").replace("250x250", "800x800");
 const PLAY = "M5 2.5v15l13-7.5z", PAUSE = "M4 2.5h4.5v15H4zM11.5 2.5H16v15h-4.5z";
 
+// "Dig": each step takes more off a pick's score per tenfold of community ratings beyond ~30,
+// so widely rated canon sinks and lesser-known records rise. Picks with unknown popularity sit in the middle.
+const DIG = [["anything", 0], ["less obvious", 0.25], ["deeper", 0.5], ["deep cuts", 0.9]];
+const rank = x => x.pred - DIG[S.dig][1] * Math.max(0, (x.pop == null ? 2.2 : x.pop) - 1.5);
 function view() {
-  return S.items.filter(x => (S.filter === "all" || x.source === S.filter) && (!S.newOnly || x.new_artist));
+  const v = S.items.filter(x => (S.filter === "all" || x.source === S.filter) && (!S.newOnly || x.new_artist));
+  if (!S.dig) return v;
+  const cur = v.filter(x => S.skipped.has(x.dz_track));  // skipped picks stay at the back
+  return [...v.filter(x => !S.skipped.has(x.dz_track)).sort((a, b) => rank(b) - rank(a)), ...cur];
 }
 
 function render(animate) {
@@ -388,7 +406,9 @@ $("filters").onclick = e => {
   else { S.filter = b.dataset.f; document.querySelectorAll("#filters [data-f]").forEach(x => x.setAttribute("aria-pressed", x === b)); }
   render(true);
 };
+$("dig").oninput = e => { S.dig = Number(e.target.value); $("dig-label").textContent = DIG[S.dig][0]; render(true); };
 addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === " ") { e.preventDefault(); toggle(); }
   else if (e.key === "ArrowRight") verdict("thumb", 1);

@@ -17,7 +17,7 @@ from musicrec.deezer import album_tracks, match_album, match_track, norm
 from musicrec.load import ROOT, load_ratings
 from musicrec.match import Index, base_key
 from musicrec.catalog import cover
-from musicrec.recommender import EXTRA_ITEMS, Recommender
+from musicrec.recommender import EXTRA_ITEMS, Recommender, shrink
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--n", type=int, default=400)
@@ -29,7 +29,8 @@ args = ap.parse_args()
 
 A = pd.read_parquet(ROOT / "data/external/aoty/albums.parquet")
 rec = Recommender(args.user)
-A["cf"] = rec.predict()[: len(A)]  # the listener's taste model, scored over every album in the catalogue
+# the listener's taste model over every album in the catalogue, trusted less where few people have rated the album
+A["cf"] = shrink(rec.predict()[: len(A)], A.n, rec.b)
 A["rated"] = A["item"].isin(rec.rated)
 files = sorted(glob.glob(str(ROOT / "data/cache/rerank2/pred*.csv")))
 if files:
@@ -38,7 +39,7 @@ else:
     A = A.assign(claude=np.nan, best_song=np.nan, reason=np.nan)
 # same blend the app uses: the taste model, plus the optional knowledge re-rank where one exists.
 # Albums without a re-rank are shaded down slightly: the model alone is a little over-confident on them.
-A["score"] = np.where(A.claude.notna(), 0.6 * A.claude + 0.4 * A.cf, A.cf - 0.4)
+A["score"] = np.where(A.claude.notna(), 0.6 * A.claude + 0.4 * A.cf, A.cf)
 known = A[A.rated]
 rated_artists = {norm(a) for a in known.artist}
 # an alternate edition, remix or re-recording of something already rated is not a discovery
@@ -98,10 +99,10 @@ print(new.found.value_counts().to_dict())
 # ---- recent releases the rating data has never seen, placed by the text tower alone
 if EXTRA_ITEMS.exists() and args.fresh:
     X = pd.read_parquet(EXTRA_ITEMS)
-    X["cf"] = rec.predict()[rec.n_core:]
+    X["cf"] = shrink(rec.predict()[rec.n_core:], np.nan, rec.b)
     t = ROOT / "data/processed/teacher_labels.csv"
     X["claude"] = X.dz_album.map(pd.read_csv(t).set_index("dz_album").pred) if t.exists() else np.nan
-    X["score"] = np.where(X.claude.notna(), 0.6 * X.claude + 0.4 * X.cf, X.cf - 0.4)
+    X["score"] = np.where(X.claude.notna(), 0.6 * X.claude + 0.4 * X.cf, X.cf)
     side = X.title.str.contains(r"\b(live|director'?s cut|archives?|best (of|collection)|deluxe|remix(es)?|soundtrack|demos?|sessions?)\b", case=False, regex=True)
     X = X[(X.year >= args.fresh_since) & (X.year <= pd.Timestamp.now().year) & ~side & ~X["item"].isin(rec.rated)
           & [base_key(a, b) not in rated_base for a, b in zip(X.artist, X.title)]]

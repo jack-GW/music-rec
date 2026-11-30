@@ -45,6 +45,19 @@ def rec():
     return _rec
 
 
+_pop = None
+
+
+def popularity() -> dict:
+    """catalogue item -> log10 of how many community ratings it has (how 'obvious' a pick is)."""
+    global _pop
+    if _pop is None:
+        f = ROOT / "data" / "external" / "aoty" / "albums.parquet"
+        a = pd.read_parquet(f, columns=["item", "n"]) if f.exists() else pd.DataFrame({"item": [], "n": []})
+        _pop = dict(zip(a["item"], np.log10(a["n"].clip(lower=1))))
+    return _pop
+
+
 def queue() -> list[dict]:
     if not QUEUE.exists():
         return []
@@ -60,15 +73,18 @@ def queue() -> list[dict]:
         has = df["item"].notna()
         model = pd.Series(np.nan, index=df.index)
         model[has] = r.predict(df.loc[has, "item"].astype(int).to_numpy())
+        model[has] = recommender.shrink(model[has], 10 ** df.loc[has, "item"].map(popularity()), r.b)
         claude = df["claude"] if "claude" in df else pd.Series(np.nan, index=df.index)
         # learned taste model blended with the optional knowledge re-rank; either alone when the other is missing
-        # picks with no re-rank are shaded down a little: the model alone runs slightly hot on them
-        df["pred"] = np.where(model.notna() & claude.notna(), 0.6 * claude + 0.4 * model, (model - 0.4).fillna(claude)).clip(1, 10)
+        df["pred"] = np.where(model.notna() & claude.notna(), 0.6 * claude + 0.4 * model, model.fillna(claude)).clip(1, 10)
         df["scored_by"] = np.where(model.notna(), "model", "knowledge")
-    df = df.sort_values("pred", ascending=False)
+    # one song per album: the same record can arrive through several lanes
+    df = df.sort_values("pred", ascending=False).drop_duplicates("dz_track")
+    df = df[~df["dz_album"].duplicated() | df["dz_album"].isna()]
+    df["pop"] = df["item"].map(popularity()) if "item" in df else np.nan
     df["song"] = df["song"].astype(str).map(strip_edition).str.replace(r"\s*\((DAY|Live)\b[^)]*\)", "", regex=True)
     df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("Int64").astype(object).where(df["year"].notna(), None)
-    cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "reason", "source", "link", "new_artist", "scored_by"]
+    cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "reason", "source", "link", "new_artist", "scored_by", "pop"]
     return [{k: _clean(v) for k, v in r.items()} for r in df[[c for c in cols if c in df]].to_dict("records")]
 
 
