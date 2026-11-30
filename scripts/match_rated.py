@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 
-from musicrec.deezer import fetch_album_previews, match_album
+from musicrec.deezer import fetch_album_previews, match_album, match_track
 from musicrec.load import ROOT, load_ratings
 
 ap = argparse.ArgumentParser()
@@ -29,6 +29,10 @@ todo = [x for x in r.itertuples() if x.rym_id not in seen]
 def work(x):
     m = match_album(x.artist_latin, x.title, x.artist) or {}
     tracks = fetch_album_previews(m["dz_album"], args.k) if m else []
+    if not tracks:  # singles are often only findable as tracks
+        t = match_track(x.artist_latin, x.title, x.artist)
+        if t:
+            tracks, m = t.pop("track_ids"), t
     return {"rym_id": x.rym_id, **m, "track_ids": json.dumps(tracks)}
 
 

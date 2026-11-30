@@ -23,8 +23,11 @@ models = {
     "knn": (KNN, None),
     "ridge": (Ridge, None),
     "ridge+year": (Ridge, side),
-    "tastenet": (TasteNet, None),
-    "tastenet+year": (TasteNet, side),
+    "tastenet": (lambda: TasteNet(n_models=3), None),
+    "tastenet+year": (lambda: TasteNet(n_models=3), side),
 }
-rows = {name: cross_validate(mk, sets, y, groups, side=s) for name, (mk, s) in models.items()}
+rows = {}
+for name, (mk, s) in models.items():
+    rows[name] = cross_validate(mk, sets, y, groups, side=s)
+    print(name, {k: round(v, 3) for k, v in rows[name].items()}, flush=True)
 print(pd.DataFrame(rows).T.round(3).to_string())

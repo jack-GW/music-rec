@@ -142,3 +142,38 @@ def fetch_album_previews(dz_album: int, k: int = 5) -> list[int]:
         got = [t["dz_track"] for t, ok in zip(chosen, ex.map(_download, chosen)) if ok]
     meta.write_text(json.dumps(got))
     return got
+
+
+def match_track(artist: str, title: str, alt_artist: str | None = None, min_score: float = 82) -> dict | None:
+    """Best Deezer track for a single. 'A / B' titles are matched on the A-side."""
+    title = re.split(r"\s+/\s+", title)[0]
+    artists = [a for a in dict.fromkeys([artist, alt_artist]) if a]
+    # collaborations are listed under the lead artist on Deezer
+    artists += [re.split(r"\s+(?:&|x|feat\.?|with)\s+|,\s+", a)[0] for a in list(artists)]
+    artists = list(dict.fromkeys(artists))
+    best, best_s = None, 0.0
+    for q in [f'artist:"{_q(a)}" track:"{_q(title)}"' for a in artists] + [f"{_q(artists[0])} {_q(title)}"]:
+        for c in _get("/search/track", q=q, limit=15).get("data", []):
+            if not c.get("preview"):
+                continue
+            s = score(c, artists, title) + 0.001 * min(c.get("rank", 0) / 1e4, 100)
+            if s >= min_score and s > best_s:
+                best, best_s = c, s
+        if best is not None:
+            break
+    if best is None:
+        return None
+    out = AUDIO / f"{best['id']}.mp3"
+    AUDIO.mkdir(parents=True, exist_ok=True)
+    if not _download({"dz_track": best["id"], "preview": best["preview"]}):
+        return None
+    return {
+        "dz_album": best["album"]["id"],
+        "dz_title": best["title"],
+        "dz_artist": best["artist"]["name"],
+        "dz_artist_id": best["artist"]["id"],
+        "dz_tracks": 1,
+        "dz_type": "track",
+        "dz_score": round(best_s, 1),
+        "track_ids": [best["id"]],
+    }
