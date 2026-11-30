@@ -1,0 +1,100 @@
+"""Local web app: audition recommended songs and give feedback.
+
+Run:  python -m musicrec.app            (then open http://localhost:8096)
+Every thumb or rating is appended to the listener's feedback log, which the
+taste models train on.
+"""
+from __future__ import annotations
+
+import math
+import os
+import time
+from pathlib import Path
+
+import pandas as pd
+import requests
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, RedirectResponse
+from pydantic import BaseModel
+
+from . import feedback
+from .load import ROOT
+
+USER = os.environ.get("MUSICREC_USER", "default")
+QUEUE = ROOT / "data" / "processed" / "recs_resolved.csv"
+STATIC = Path(__file__).parent / "static"
+
+app = FastAPI(title="music-rec")
+_preview: dict[int, tuple[float, str]] = {}
+
+
+def _clean(v):
+    return None if isinstance(v, float) and math.isnan(v) else v
+
+
+def queue() -> list[dict]:
+    if not QUEUE.exists():
+        return []
+    df = pd.read_csv(QUEUE)
+    df = df[df["found"] != "no"].dropna(subset=["dz_track"])
+    df["dz_track"] = df["dz_track"].astype(int)
+    seen = {e.item for e in feedback.read(USER)}
+    df = df[~("track:" + df["dz_track"].astype(str)).isin(seen)]
+    cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "reason", "source", "link", "new_artist"]
+    return [{k: _clean(v) for k, v in r.items()} for r in df[[c for c in cols if c in df]].to_dict("records")]
+
+
+class Feedback(BaseModel):
+    dz_track: int
+    signal: str  # thumb | rating
+    value: float
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/queue")
+def api_queue():
+    events = feedback.read(USER)
+    thumbs = [e.value for e in events if e.source == "app" and e.signal == "thumb"]
+    return {
+        "items": queue(),
+        "stats": {
+            "liked": sum(v > 0 for v in thumbs),
+            "passed": sum(v < 0 for v in thumbs),
+            "rated": sum(e.source == "app" and e.signal == "rating" for e in events),
+        },
+    }
+
+
+@app.post("/api/feedback")
+def api_feedback(fb: Feedback):
+    if fb.signal == "thumb" and fb.value not in (1, -1):
+        raise HTTPException(400, "thumb must be 1 or -1")
+    if fb.signal == "rating" and not 1 <= fb.value <= 10:
+        raise HTTPException(400, "rating must be 1-10")
+    if fb.signal not in ("thumb", "rating"):
+        raise HTTPException(400, "unknown signal")
+    feedback.append(USER, [feedback.Event(item=f"track:{fb.dz_track}", signal=fb.signal, value=fb.value, source="app")])
+    return {"ok": True}
+
+
+@app.get("/api/preview/{dz_track}")
+def api_preview(dz_track: int):
+    """Deezer preview links are signed and expire, so fetch a fresh one on demand."""
+    hit = _preview.get(dz_track)
+    if hit and time.time() - hit[0] < 600:
+        return RedirectResponse(hit[1])
+    url = requests.get(f"https://api.deezer.com/track/{dz_track}", timeout=15).json().get("preview")
+    if not url:
+        raise HTTPException(404, "no preview for this track")
+    _preview[dz_track] = (time.time(), url)
+    return RedirectResponse(url)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", 8096)))

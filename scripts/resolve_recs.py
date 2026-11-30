@@ -48,6 +48,9 @@ def resolve(x) -> dict:
 
 with ThreadPoolExecutor(6) as ex:
     res = pd.DataFrame(list(ex.map(resolve, recs.itertuples(index=False))))
-res = res.sort_values("pred", ascending=False).drop_duplicates(["artist", "song"])
+# several generators naming the same song independently is itself evidence: keep the count
+g = res.groupby(["artist", "song"])
+res = res.assign(n_sources=g["pred"].transform("size"), pred=g["pred"].transform("mean"))
+res = res.sort_values(["n_sources", "pred"], ascending=False).drop_duplicates(["artist", "song"])
 res.to_csv(ROOT / "data/processed/recs_resolved.csv", index=False)
 print(res.found.value_counts().to_dict(), "| new artists:", int(res.new_artist.sum()), "of", len(res))

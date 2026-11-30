@@ -41,8 +41,8 @@ def embed(texts: list[str], model: str = "Qwen/Qwen3-Embedding-8B") -> bytes:
     return buf.getvalue()
 
 
-@app.function(image=image, gpu="L40S", volumes={"/cache": vol}, timeout=3600)
-def hidden(texts: list[str], model: str = "Qwen/Qwen2.5-14B-Instruct", layers: tuple = (0.5, 0.65, 0.8, 1.0)) -> bytes:
+@app.function(image=image, gpu="A100-80GB", volumes={"/cache": vol}, timeout=3600)
+def hidden(texts: list[str], model: str = "Qwen/Qwen2.5-32B-Instruct", layers: tuple = (0.5, 0.65, 0.8, 1.0)) -> bytes:
     """Returns float16 array (n_texts, n_layers, d): last-token hidden state at several depths."""
     import io
 
@@ -69,13 +69,13 @@ def hidden(texts: list[str], model: str = "Qwen/Qwen2.5-14B-Instruct", layers: t
 
 
 @app.local_entrypoint()
-def main(texts: str, out: str, which: str = "embed,hidden"):
+def main(texts: str, out: str, which: str = "embed,hidden", prefix: str = ""):
     t = json.loads(Path(texts).read_text())
     jobs = {}
     if "embed" in which:
         jobs["qwen3_emb_8b"] = embed.spawn(t)
     if "hidden" in which:
-        jobs["qwen25_14b_hidden"] = hidden.spawn(t)
+        jobs["qwen25_32b_hidden"] = hidden.spawn(t)
     for name, call in jobs.items():
-        Path(out, f"{name}.npy").write_bytes(call.get())
+        Path(out, f"{prefix}{name}.npy").write_bytes(call.get())
         print("wrote", name)
