@@ -200,6 +200,7 @@
     <div><b id="t-passed">0</b>passed</div>
     <div><b id="t-rated">0</b>rated</div>
     <div><b id="t-left">0</b>in the crate</div>
+    <div title="Ratings and thumbs the taste model is currently fitted on"><b id="t-signals">0</b>signals learned</div>
   </div>
 </header>
 
@@ -262,7 +263,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const S = { items: [], stats: { liked: 0, passed: 0, rated: 0 }, filter: "all", newOnly: false, auto: false, busy: false };
+const S = { items: [], stats: { liked: 0, passed: 0, rated: 0 }, filter: "all", newOnly: false, auto: false, busy: false, skipped: new Set() };
 const audio = $("audio");
 const SRC = { songs: "Song pick", deepcuts: "Deep cut", gaps: "Gap in your listening", catalogue: "Model pick" };
 const big = u => (u || "").replace("250x250", "800x800");
@@ -279,6 +280,7 @@ function render(animate) {
   $("t-passed").textContent = S.stats.passed;
   $("t-rated").textContent = S.stats.rated;
   $("t-left").textContent = v.length;
+  $("t-signals").textContent = S.stats.signals || 0;
   if (!cur) { stop(); return; }
 
   $("cover").src = big(cur.cover);
@@ -352,15 +354,22 @@ async function verdict(signal, value) {
   await new Promise(r => setTimeout(r, 300));
   const res = await sent.catch(() => null);
   if (!res || !res.ok) { $("sleeve").className = "sleeve"; S.busy = false; alert("Could not save that verdict — is the server still running?"); return; }
-  if (signal === "rating") S.stats.rated++; else if (value > 0) S.stats.liked++; else S.stats.passed++;
   S.items = S.items.filter(x => x !== cur);
+  if (signal === "rating") S.stats.rated++; else if (value > 0) S.stats.liked++; else S.stats.passed++;
+  // the server has already refitted the taste model on this verdict: pull the re-ranked queue
+  const d = await fetch("/api/queue").then(r => r.json()).catch(() => null);
+  if (d) { S.stats = d.stats; S.items = order(d.items); }
   S.busy = false;
   render(true);
+}
+function order(items) {  // keep skipped picks at the back across re-ranks
+  return [...items.filter(x => !S.skipped.has(x.dz_track)), ...items.filter(x => S.skipped.has(x.dz_track))];
 }
 function skip() {
   const cur = view()[0];
   if (!cur) return;
-  S.items = [...S.items.filter(x => x !== cur), cur];
+  S.skipped.add(cur.dz_track);
+  S.items = order(S.items);
   render(true);
 }
 

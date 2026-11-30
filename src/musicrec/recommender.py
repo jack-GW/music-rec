@@ -1,0 +1,62 @@
+"""Per-listener scoring on top of the shared item vectors.
+
+The shared model knows albums; a listener is just a small weight vector over the album-vector
+space, refit from their feedback log in a few milliseconds. That refit is the whole of
+"continuous learning": append an event, call fit(), every album in the catalogue is rescored.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+from sklearn.linear_model import RidgeCV
+
+from . import feedback
+from .load import ROOT
+
+MODELS = ROOT / "data" / "models"
+TRACK_ITEMS = ROOT / "data" / "processed" / "track_items.csv"  # dz_track -> catalogue item, written by queue builders
+
+
+def available(tag: str = "prod") -> bool:
+    return (MODELS / f"hybrid_{tag}.npz").exists()
+
+
+class Recommender:
+    def __init__(self, user: str = "default", tag: str = "prod"):
+        V = np.load(MODELS / f"hybrid_{tag}.npz")["full"].astype(np.float32)
+        self.V = (V - V.mean(0)) / (V.std(0) + 1e-6)
+        self.user = user
+        self.n_signals = 0
+        self.w = np.zeros(self.V.shape[1], np.float32)
+        self.b = 6.5
+        self.fit()
+
+    def labels(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(items, targets on the 1-10 scale, weights) from everything the listener has told us."""
+        track_item = {}
+        if TRACK_ITEMS.exists():
+            t = pd.read_csv(TRACK_ITEMS).dropna()
+            track_item = dict(zip(t.dz_track.astype(int), t["item"].astype(int)))
+        acc: dict[int, list[tuple[float, float]]] = {}
+        for key, (target, weight) in feedback.labels(self.user).items():
+            kind, _, ident = key.partition(":")
+            item = int(ident) if kind == "aoty" else track_item.get(int(ident)) if kind == "track" else None
+            if item is not None and 0 <= item < len(self.V):
+                acc.setdefault(item, []).append((target, weight))
+        items = np.fromiter(acc, dtype=np.int64, count=len(acc))
+        w = np.array([sum(x[1] for x in v) for v in acc.values()], np.float32)
+        y = np.array([sum(x[0] * x[1] for x in v) for v in acc.values()], np.float32) / np.maximum(w, 1e-6)
+        return items, y, np.minimum(w, 1.0)
+
+    def fit(self) -> "Recommender":
+        items, y, w = self.labels()
+        self.n_signals = len(items)
+        if len(items) >= 20:
+            m = RidgeCV(alphas=np.logspace(-1, 4, 21)).fit(self.V[items], y, sample_weight=w)
+            self.w, self.b = m.coef_.astype(np.float32), float(m.intercept_)
+        self.rated = set(items.tolist())
+        return self
+
+    def predict(self, items=None) -> np.ndarray:
+        V = self.V if items is None else self.V[np.asarray(items, dtype=np.int64)]
+        return V @ self.w + self.b

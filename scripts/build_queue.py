@@ -6,6 +6,7 @@ Usage: python scripts/build_queue.py [--n 400]
 """
 import argparse
 import glob
+import json
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -14,7 +15,7 @@ from rapidfuzz import fuzz
 
 from musicrec.deezer import album_tracks, match_album, match_track, norm
 from musicrec.load import ROOT, load_ratings
-from musicrec.match import base_key
+from musicrec.match import Index, base_key
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--n", type=int, default=400)
@@ -39,9 +40,24 @@ A["rated"] |= A.reason.astype(str).str.contains(r"already rated|you already|same
 top = A[(~A.rated) & (A.n >= 8)].sort_values("score", ascending=False).head(args.n)
 
 
+CACHE = ROOT / "data/cache/queue_resolve.json"
+cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
+
+
 def resolve(x) -> dict:
     out = {"artist": x.artist, "album": x.title, "year": x.year, "kind": "album", "pred": round(float(x.score), 1),
-           "source": "catalogue", "new_artist": norm(x.artist) not in rated_artists, "found": "no"}
+           "source": "catalogue", "new_artist": norm(x.artist) not in rated_artists, "found": "no",
+           "item": int(x["item"]), "claude": x.claude}
+    hit = cache.get(str(int(x["item"])))
+    if hit:
+        return {**out, **hit, "reason": hit.get("reason") or out.get("reason")}
+    out.update(_resolve(x))
+    cache[str(int(x["item"]))] = {k: out[k] for k in ("song", "dz_track", "dz_album", "cover", "link", "found", "reason") if k in out}
+    return out
+
+
+def _resolve(x) -> dict:
+    out = {"found": "no"}
     reason = x.reason if isinstance(x.reason, str) and x.reason else f"Rated {x['mean'] / 10:.1f}/10 by {int(x.n)} listeners whose taste overlaps yours"
     out["reason"] = reason
     song = x.best_song if isinstance(x.best_song, str) and x.best_song else None
@@ -62,6 +78,7 @@ def resolve(x) -> dict:
 
 with ThreadPoolExecutor(6) as ex:
     new = pd.DataFrame(list(ex.map(resolve, [x for _, x in top.iterrows()])))
+CACHE.write_text(json.dumps(cache))
 print(new.found.value_counts().to_dict())
 
 q = ROOT / "data/processed/recs_resolved.csv"
@@ -70,5 +87,17 @@ old = old[old.get("source", "") != "catalogue"] if len(old) else old
 have = {(norm(str(a)), norm(str(b))) for a, b in zip(old.get("artist", []), old.get("album", []))}
 new = new[[(norm(a), norm(b)) not in have for a, b in zip(new.artist, new.album)]]
 out = pd.concat([old, new], ignore_index=True).sort_values("pred", ascending=False)
+# link hand-picked rows to catalogue items too, so the taste model can rescore them
+ix = Index(A.artist, A.title, A["item"])
+if "item" not in out:
+    out["item"] = np.nan
+miss = out["item"].isna()
+out.loc[miss, "item"] = [ix.find(str(a), str(b)) for a, b in zip(out.artist[miss], out.album[miss])]
+if "claude" not in out:
+    out["claude"] = np.nan
+gen = out.claude.isna() & (out.source != "catalogue")
+out.loc[gen, "claude"] = out.pred[gen] - 0.9  # picks made in "recommend" mode run about 0.9 hotter than scored ones
 out.to_csv(q, index=False)
+out.dropna(subset=["dz_track", "item"])[["dz_track", "item"]].astype(int).to_csv(ROOT / "data/processed/track_items.csv", index=False)
+print(f"{out['item'].notna().sum()} of {len(out)} picks linked to the album catalogue")
 print(f"queue: {len(out)} picks ({(out.found != 'no').sum()} playable), {len(new)} new from the catalogue")

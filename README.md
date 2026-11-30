@@ -1,14 +1,92 @@
 # music-rec
 
-A personal music recommender: learn one listener's taste from their
-RateYourMusic ratings and find albums they would love but have not heard.
+A music recommender that learns one listener's taste and finds songs they would love but
+have not heard. It starts from a RateYourMusic export and keeps learning from every thumb
+or rating given in its listening app.
 
-Status: early. See `src/musicrec/`.
+Status: early but working end to end for one listener. Numbers below are from that listener
+(1,011 RYM ratings).
+
+## How it works
+
+```
+ your ratings / thumbs ─────────────┐
+                                    ▼
+ 2.0M ratings from 10k listeners ─► hybrid model ─► album vectors ─► your taste vector ─► ranked catalogue ─► songs
+ and 118 critics                    (LLM text tower                   (ridge fit, ms)
+                                     + collaborative residual)
+```
+
+1. **Shared item model** (`src/musicrec/hybrid.py`). Every album gets a vector
+   `q = tower(e) + delta`, where `e` is a frozen 8B-LLM embedding of
+   `"Artist - Title (year kind)"` and `delta` is a collaborative residual learned from that
+   album's ratings. Trained on 1.9M Album of the Year user ratings plus 139k critic scores.
+   The residual is randomly dropped in training so the tower alone can place an album
+   nobody has rated.
+2. **Per-listener model** (`src/musicrec/recommender.py`). A listener is a small weight
+   vector over that space, refit from their feedback log in milliseconds. This is the
+   continuous learning: each new signal rescoring the whole catalogue.
+3. **Feedback log** (`src/musicrec/feedback.py`). One append-only log per listener for
+   every source: RYM ratings, app thumbs, app ratings. New sources only need an importer.
+4. **The Crate** (`src/musicrec/app.py`). A local web app to audition picks with cover
+   art and 30-second previews, and to give thumbs or 1-10 ratings.
+5. **Optional knowledge re-rank.** A frontier LLM reading the listener's ratings can score
+   a shortlist. It is the single strongest predictor but costs tokens per listener, so it
+   is an extra, not the core.
+
+## What has been measured
+
+Predicting held-out ratings for artists the model has never seen this listener rate
+(artist-grouped 5-fold cross-validation, Spearman rank correlation):
+
+| Predictor | Spearman | Needs |
+|---|---|---|
+| Audio embedding (CLAP, 30 s previews) | 0.13 | audio |
+| 0.6B text embedding | 0.26 | name only |
+| 8B LLM embedding, ridge | 0.44 | name only |
+| Open 32B LLM reading the ratings in-context | 0.38 | name only |
+| Hybrid tower, album never rated by anyone | 0.50 | name only |
+| Community average rating | 0.65 | album has ratings |
+| Collaborative filtering | 0.66 | album has ratings |
+| Claude reading the ratings in-context | 0.70 | name only, API cost |
+| Claude + collaborative, stacked | 0.72 | both |
+
+Take-aways so far: what the world says about a record predicts taste far better than how
+it sounds; collaborative data gets close to a frontier LLM for free where ratings exist;
+the open problem is the long tail of albums nobody has rated, where the text tower is the
+only signal.
+
+## Run it
+
+```
+pip install -e .
+python scripts/import_rym.py --export path/to/your-rym-export.csv   # your ratings -> feedback log
+python scripts/build_queue.py                                       # score the catalogue, pick songs
+python -m musicrec.app                                              # open http://localhost:8096
+```
+
+Training the shared model needs the rating data (not redistributed here, see below) and the
+album embeddings (`scripts/modal_llm_embed.py`, a few minutes on one GPU):
+
+```
+python scripts/prep_aoty.py && python scripts/prep_critics.py
+python scripts/train_hybrid.py --tag prod        # ~8 minutes on an M-series laptop
+python scripts/eval_hybrid.py --tag eval         # after training with --holdout
+```
+
+## Data
+
+Committed: the author's own RYM export (`data/raw/`).
+Not committed (`data/external/`, gitignored): third-party datasets used for training,
+each fetched from a public repository. The main ones are Album of the Year user ratings
+(github.com/yodyamahesa/albumoftheyear), Metacritic per-publication scores
+(github.com/gfrt0/metacritic), Pitchfork reviews (github.com/moussmo/Pitchfork-album-reviews-dataset),
+Robert Christgau grades and Anthony Fantano scores. Usernames are replaced with integer ids
+during preparation. Previews and cover art come from Deezer's public API.
 
 ## Layout
-- `data/raw/` — your RYM export (`rym_export_YYYY-MM-DD.csv`)
-- `data/external/` — third-party datasets, not committed
-- `src/musicrec/load.py` — export parser
 
-## Setup
-    pip install -e .
+- `src/musicrec/` — `load` (RYM export), `deezer` (matching, previews), `catalog` (SQLite catalogue),
+  `match` (cross-catalogue matching), `cf` (matrix factorisation), `hybrid` (shared model),
+  `recommender` (per-listener model), `feedback` (event log), `audio` (CLAP), `app` (The Crate)
+- `scripts/` — data preparation, training, evaluation, Modal GPU jobs, queue building, crawler

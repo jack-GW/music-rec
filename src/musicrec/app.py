@@ -11,13 +11,14 @@ import os
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import feedback
+from . import feedback, recommender
 from .load import ROOT
 from .match import strip_edition
 
@@ -33,6 +34,17 @@ def _clean(v):
     return None if isinstance(v, float) and math.isnan(v) else v
 
 
+_rec = None
+
+
+def rec():
+    """The listener's taste model, loaded once; None until a trained model exists."""
+    global _rec
+    if _rec is None and recommender.available():
+        _rec = recommender.Recommender(USER)
+    return _rec
+
+
 def queue() -> list[dict]:
     if not QUEUE.exists():
         return []
@@ -41,9 +53,21 @@ def queue() -> list[dict]:
     df["dz_track"] = df["dz_track"].astype(int)
     seen = {e.item for e in feedback.read(USER)}
     df = df[~("track:" + df["dz_track"].astype(str)).isin(seen)]
+    r = rec()
+    if r is not None and "item" in df:
+        has = df["item"].notna()
+        df = df[~(has & df["item"].isin(r.rated))]
+        has = df["item"].notna()
+        model = pd.Series(np.nan, index=df.index)
+        model[has] = r.predict(df.loc[has, "item"].astype(int).to_numpy())
+        claude = df["claude"] if "claude" in df else pd.Series(np.nan, index=df.index)
+        # learned taste model blended with the optional knowledge re-rank; either alone when the other is missing
+        df["pred"] = np.where(model.notna() & claude.notna(), 0.6 * claude + 0.4 * model, model.fillna(claude)).clip(1, 10)
+        df["scored_by"] = np.where(model.notna(), "model", "knowledge")
+    df = df.sort_values("pred", ascending=False)
     df["song"] = df["song"].astype(str).map(strip_edition).str.replace(r"\s*\((DAY|Live)\b[^)]*\)", "", regex=True)
     df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("Int64").astype(object).where(df["year"].notna(), None)
-    cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "reason", "source", "link", "new_artist"]
+    cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "reason", "source", "link", "new_artist", "scored_by"]
     return [{k: _clean(v) for k, v in r.items()} for r in df[[c for c in cols if c in df]].to_dict("records")]
 
 
@@ -68,6 +92,7 @@ def api_queue():
             "liked": sum(v > 0 for v in thumbs),
             "passed": sum(v < 0 for v in thumbs),
             "rated": sum(e.source == "app" and e.signal == "rating" for e in events),
+            "signals": rec().n_signals if rec() is not None else 0,
         },
     }
 
@@ -81,6 +106,8 @@ def api_feedback(fb: Feedback):
     if fb.signal not in ("thumb", "rating"):
         raise HTTPException(400, "unknown signal")
     feedback.append(USER, [feedback.Event(item=f"track:{fb.dz_track}", signal=fb.signal, value=fb.value, source="app")])
+    if rec() is not None:
+        rec().fit()  # a few milliseconds: the next queue request is already re-ranked
     return {"ok": True}
 
 
