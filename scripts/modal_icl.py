@@ -44,7 +44,7 @@ def plain_prompt(shots: list[str], target: str) -> str:
     )
 
 
-@app.function(image=image, gpu="A100-80GB", volumes={"/cache": vol}, timeout=3600)
+@app.function(image=image, gpu=["L40S", "A100-80GB", "H100"], volumes={"/cache": vol}, timeout=3600)
 def predict(jobs: list[dict], model: str, variants: tuple = ("chat", "plain")) -> dict:
     """jobs: [{"key": ..., "shots": ["Artist - Title (year kind): 7", ...], "targets": [{"id":..., "text":...}]}]
 

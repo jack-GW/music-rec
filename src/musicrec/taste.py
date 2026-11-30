@@ -106,8 +106,10 @@ class TasteNet:
         self.__dict__.update(n_models=n_models, epochs=epochs, lr=lr, wd=wd, h=h, p=p, rank_weight=rank_weight, seed=seed)
         self.dev = "cuda" if torch.cuda.is_available() else "cpu"  # nets this small train slower on MPS than CPU
 
-    def fit(self, albums, y, side=None):
+    def fit(self, albums, y, side=None, weight=None):
         x, m = (t.to(self.dev) for t in _pad(albums))
+        wt = torch.ones(len(y)) if weight is None else torch.as_tensor(np.asarray(weight, dtype=np.float32))
+        wt = (wt / wt.mean()).to(self.dev)
         y = np.asarray(y, dtype=np.float32)
         self.mu, self.sd = float(y.mean()), float(y.std() + 1e-6)
         yt = torch.from_numpy((y - self.mu) / self.sd).to(self.dev)
@@ -124,13 +126,14 @@ class TasteNet:
                 keep = m & ((torch.rand(m.shape, device=self.dev) > 0.3) | (m.sum(1, keepdim=True) <= 1))
                 keep = torch.where(keep.any(1, keepdim=True), keep, m)
                 pred = net(x, keep, st)
-                loss = nn.functional.smooth_l1_loss(pred, yt)
+                loss = (nn.functional.smooth_l1_loss(pred, yt, reduction="none") * wt).mean()
                 if self.rank_weight:
                     i = torch.randint(0, len(yt), (4096,), device=self.dev)
                     j = torch.randint(0, len(yt), (4096,), device=self.dev)
                     sign = torch.sign(yt[i] - yt[j])
                     ok = sign != 0
-                    loss = loss + self.rank_weight * nn.functional.softplus(-(pred[i] - pred[j]) * sign)[ok].mean()
+                    pw = (wt[i] * wt[j])[ok]
+                    loss = loss + self.rank_weight * (nn.functional.softplus(-(pred[i] - pred[j]) * sign)[ok] * pw).sum() / pw.sum()
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
