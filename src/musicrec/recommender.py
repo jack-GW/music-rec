@@ -15,6 +15,8 @@ from .load import ROOT
 
 MODELS = ROOT / "data" / "models"
 TRACK_ITEMS = ROOT / "data" / "processed" / "track_items.csv"  # dz_track -> catalogue item, written by queue builders
+EXTRA_ITEMS = MODELS / "extra_items.parquet"  # item id, Deezer album, artist, title, year, kind for rows past the core
+EXTRA_VECTORS = MODELS / "extra_vectors.npy"
 
 
 def available(tag: str = "prod") -> bool:
@@ -24,7 +26,11 @@ def available(tag: str = "prod") -> bool:
 class Recommender:
     def __init__(self, user: str = "default", tag: str = "prod"):
         V = np.load(MODELS / f"hybrid_{tag}.npz")["full"].astype(np.float32)
-        self.V = (V - V.mean(0)) / (V.std(0) + 1e-6)
+        self.n_core = len(V)  # albums that have ratings in the training data
+        self.mu, self.sd = V.mean(0), V.std(0) + 1e-6
+        if EXTRA_VECTORS.exists():  # releases outside the rating data, placed by the text tower alone
+            V = np.concatenate([V, np.load(EXTRA_VECTORS).astype(np.float32)])
+        self.V = (V - self.mu) / self.sd
         self.user = user
         self.n_signals = 0
         self.w = np.zeros(self.V.shape[1], np.float32)

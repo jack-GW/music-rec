@@ -16,17 +16,20 @@ from rapidfuzz import fuzz
 from musicrec.deezer import album_tracks, match_album, match_track, norm
 from musicrec.load import ROOT, load_ratings
 from musicrec.match import Index, base_key
-from musicrec.recommender import Recommender
+from musicrec.catalog import cover
+from musicrec.recommender import EXTRA_ITEMS, Recommender
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--n", type=int, default=400)
 ap.add_argument("--user", default="default")
+ap.add_argument("--fresh", type=int, default=150, help="how many recent never-rated releases to add")
+ap.add_argument("--fresh-since", type=int, default=2024)
 ap.add_argument("--min-ratings", type=int, default=8, help="skip albums with fewer community ratings than this")
 args = ap.parse_args()
 
 A = pd.read_parquet(ROOT / "data/external/aoty/albums.parquet")
 rec = Recommender(args.user)
-A["cf"] = rec.predict()  # the listener's taste model, scored over every album in the catalogue
+A["cf"] = rec.predict()[: len(A)]  # the listener's taste model, scored over every album in the catalogue
 A["rated"] = A["item"].isin(rec.rated)
 files = sorted(glob.glob(str(ROOT / "data/cache/rerank2/pred*.csv")))
 if files:
@@ -92,9 +95,36 @@ with ThreadPoolExecutor(6) as ex:
 CACHE.write_text(json.dumps(cache))
 print(new.found.value_counts().to_dict())
 
+# ---- recent releases the rating data has never seen, placed by the text tower alone
+if EXTRA_ITEMS.exists() and args.fresh:
+    X = pd.read_parquet(EXTRA_ITEMS)
+    X["cf"] = rec.predict()[rec.n_core:]
+    t = ROOT / "data/processed/teacher_labels.csv"
+    X["claude"] = X.dz_album.map(pd.read_csv(t).set_index("dz_album").pred) if t.exists() else np.nan
+    X["score"] = np.where(X.claude.notna(), 0.6 * X.claude + 0.4 * X.cf, X.cf - 0.4)
+    side = X.title.str.contains(r"\b(live|director'?s cut|archives?|best (of|collection)|deluxe|remix(es)?|soundtrack|demos?|sessions?)\b", case=False, regex=True)
+    X = X[(X.year >= args.fresh_since) & (X.year <= pd.Timestamp.now().year) & ~side & ~X["item"].isin(rec.rated)
+          & [base_key(a, b) not in rated_base for a, b in zip(X.artist, X.title)]]
+
+    def resolve_fresh(x) -> dict:
+        out = {"artist": x.artist, "album": x.title, "year": x.year, "kind": x.kind, "pred": round(float(x.score), 1), "source": "fresh",
+               "new_artist": norm(x.artist) not in rated_artists, "found": "no", "item": int(x["item"]), "claude": x.claude,
+               "reason": "Too new for anyone's ratings to be in the training data; placed from what the model knows of the artist"}
+        tr = [t for t in album_tracks(int(x.dz_album)) if t["preview"]]
+        if tr:
+            best = max(tr, key=lambda t: t["rank"])
+            out.update(song=best["title"], dz_track=best["dz_track"], dz_album=int(x.dz_album), cover=cover(int(x.dz_album)),
+                       link=f"https://www.deezer.com/track/{best['dz_track']}", found="album")
+        return out
+
+    with ThreadPoolExecutor(6) as ex:
+        fresh = pd.DataFrame(list(ex.map(resolve_fresh, [x for _, x in X.sort_values("score", ascending=False).head(args.fresh).iterrows()])))
+    new = pd.concat([new, fresh], ignore_index=True)
+    print(f"fresh releases: {(fresh.found != 'no').sum()} playable of {len(fresh)}")
+
 q = ROOT / "data/processed/recs_resolved.csv"
 old = pd.read_csv(q) if q.exists() else pd.DataFrame()
-old = old[old.get("source", "") != "catalogue"] if len(old) else old
+old = old[~old.get("source", pd.Series(dtype=str)).isin(["catalogue", "fresh"])] if len(old) else old
 have = {(norm(str(a)), norm(str(b))) for a, b in zip(old.get("artist", []), old.get("album", []))}
 new = new[[(norm(a), norm(b)) not in have for a, b in zip(new.artist, new.album)]]
 out = pd.concat([old, new], ignore_index=True).sort_values("pred", ascending=False)

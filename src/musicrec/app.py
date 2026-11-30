@@ -62,7 +62,8 @@ def queue() -> list[dict]:
         model[has] = r.predict(df.loc[has, "item"].astype(int).to_numpy())
         claude = df["claude"] if "claude" in df else pd.Series(np.nan, index=df.index)
         # learned taste model blended with the optional knowledge re-rank; either alone when the other is missing
-        df["pred"] = np.where(model.notna() & claude.notna(), 0.6 * claude + 0.4 * model, model.fillna(claude)).clip(1, 10)
+        # picks with no re-rank are shaded down a little: the model alone runs slightly hot on them
+        df["pred"] = np.where(model.notna() & claude.notna(), 0.6 * claude + 0.4 * model, (model - 0.4).fillna(claude)).clip(1, 10)
         df["scored_by"] = np.where(model.notna(), "model", "knowledge")
     df = df.sort_values("pred", ascending=False)
     df["song"] = df["song"].astype(str).map(strip_edition).str.replace(r"\s*\((DAY|Live)\b[^)]*\)", "", regex=True)
