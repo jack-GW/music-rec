@@ -41,6 +41,24 @@ Status: early but working end to end for one listener. Numbers below are from th
    trained, and adds only about five points of explained variance over the collaborative
    model, so it is an opt-in toggle, not the core.
 
+### Song level: the listening-behaviour space
+
+Ratings data is album-level, so a second shared model is trained on listening behaviour
+(ListenBrainz, about 3.2 billion listens; `scripts/modal_listenbrainz.py` turns the 263 GB
+dump into listener x track and listener x album tables on Modal for about $2).
+`src/musicrec/implicit.py` embeds albums **and** tracks in one space against the same
+listener embeddings, so a taste vector fitted on album ratings scores individual songs.
+On a 1.5% pilot slice: a vector fitted only on this listener's album ratings ranked 199
+songs he had rated separately at Spearman 0.56, with 84% of its top tenth rated 8+.
+
+Each pick is scored in every space that knows it (`src/musicrec/recommender.py`,
+`src/musicrec/listen.py`); a verdict on a song is fitted against that song's own vector.
+Feedback keys are resolved to rows of each space through `data/processed/links.csv`, so the
+log itself never changes when a model or catalogue is replaced.
+
+Also tried, with honest results: audio embeddings trained against the collaborative signal
+on 4,000 albums (0.17 alone, +0.01 on top of text), and a 32B frozen text model (pending).
+
 ## What has been measured
 
 Predicting held-out ratings for artists the model has never seen this listener rate
