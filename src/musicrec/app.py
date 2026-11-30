@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from . import feedback
 from .load import ROOT
+from .match import strip_edition
 
 USER = os.environ.get("MUSICREC_USER", "default")
 QUEUE = ROOT / "data" / "processed" / "recs_resolved.csv"
@@ -40,6 +41,8 @@ def queue() -> list[dict]:
     df["dz_track"] = df["dz_track"].astype(int)
     seen = {e.item for e in feedback.read(USER)}
     df = df[~("track:" + df["dz_track"].astype(str)).isin(seen)]
+    df["song"] = df["song"].astype(str).map(strip_edition).str.replace(r"\s*\((DAY|Live)\b[^)]*\)", "", regex=True)
+    df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("Int64").astype(object).where(df["year"].notna(), None)
     cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "reason", "source", "link", "new_artist"]
     return [{k: _clean(v) for k, v in r.items()} for r in df[[c for c in cols if c in df]].to_dict("records")]
 

@@ -208,6 +208,7 @@
   <button data-f="songs" aria-pressed="false">Song picks</button>
   <button data-f="deepcuts" aria-pressed="false">Deep cuts</button>
   <button data-f="gaps" aria-pressed="false">Gaps in your listening</button>
+  <button data-f="catalogue" aria-pressed="false">Model picks</button>
   <span class="gap"></span>
   <button id="new-only" aria-pressed="false">New artists only</button>
 </nav>
@@ -263,7 +264,7 @@
 const $ = id => document.getElementById(id);
 const S = { items: [], stats: { liked: 0, passed: 0, rated: 0 }, filter: "all", newOnly: false, auto: false, busy: false };
 const audio = $("audio");
-const SRC = { songs: "Song pick", deepcuts: "Deep cut", gaps: "Gap in your listening" };
+const SRC = { songs: "Song pick", deepcuts: "Deep cut", gaps: "Gap in your listening", catalogue: "Model pick" };
 const big = u => (u || "").replace("250x250", "800x800");
 const PLAY = "M5 2.5v15l13-7.5z", PAUSE = "M4 2.5h4.5v15H4zM11.5 2.5H16v15h-4.5z";
 

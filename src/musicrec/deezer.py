@@ -101,7 +101,8 @@ def match_album(artist: str, title: str, alt_artist: str | None = None, min_scor
 def album_tracks(dz_album: int) -> list[dict]:
     d = _get(f"/album/{dz_album}/tracks", limit=200)
     return [
-        {"dz_track": t["id"], "title": t["title"], "duration": t["duration"], "preview": t.get("preview") or ""}
+        {"dz_track": t["id"], "title": t["title"], "duration": t["duration"], "preview": t.get("preview") or "",
+         "rank": t.get("rank") or 0, "isrc": t.get("isrc") or "", "position": t.get("track_position") or 0}
         for t in d.get("data", [])
     ]
 

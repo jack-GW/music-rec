@@ -25,8 +25,8 @@ EMBED_INSTRUCT = (
 HIDDEN_PROMPT = "Music release: {text}.\nAmong critics and dedicated music fans, the reputation of this release is"
 
 
-@app.function(image=image, gpu="L40S", volumes={"/cache": vol}, timeout=3600)
-def embed(texts: list[str], model: str = "Qwen/Qwen3-Embedding-8B") -> bytes:
+@app.function(image=image, gpu=["L40S", "A100-80GB", "H100", "A100"], volumes={"/cache": vol}, timeout=3600)
+def embed(texts: list[str], model: str = "Qwen/Qwen3-Embedding-8B", save_as: str = "") -> bytes:
     import io
 
     import numpy as np
@@ -35,6 +35,13 @@ def embed(texts: list[str], model: str = "Qwen/Qwen3-Embedding-8B") -> bytes:
 
     st = SentenceTransformer(model, device="cuda", model_kwargs={"torch_dtype": torch.float16})
     v = st.encode(texts, prompt=EMBED_INSTRUCT, normalize_embeddings=True, batch_size=64, show_progress_bar=False)
+    if save_as:  # large results go to the volume: fetch with `modal volume get music-rec-hf-cache out/<name>.npy`
+        import os
+
+        os.makedirs("/cache/out", exist_ok=True)
+        np.save(f"/cache/out/{save_as}.npy", v.astype(np.float16))
+        vol.commit()
+        return b""
     vol.commit()
     buf = io.BytesIO()
     np.save(buf, v.astype(np.float16))
@@ -69,8 +76,12 @@ def hidden(texts: list[str], model: str = "Qwen/Qwen2.5-32B-Instruct", layers: t
 
 
 @app.local_entrypoint()
-def main(texts: str, out: str, which: str = "embed,hidden", prefix: str = ""):
+def main(texts: str, out: str, which: str = "embed,hidden", prefix: str = "", volume_name: str = ""):
     t = json.loads(Path(texts).read_text())
+    if volume_name:
+        embed.remote(t, save_as=volume_name)
+        print("saved to volume as", f"out/{volume_name}.npy")
+        return
     jobs = {}
     if "embed" in which:
         jobs["qwen3_emb_8b"] = embed.spawn(t)

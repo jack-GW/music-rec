@@ -48,3 +48,10 @@ class Index:
                 if hit:
                     return pool[hit[2]][1]
         return None
+
+
+def base_key(artist: str, title: str) -> tuple[str, str]:
+    """Like key(), but drops every parenthetical, so alternate editions and re-recordings of one
+    album collapse together: 'IGOR (Physical Release)' and 'Animals (2018 Remix)' -> 'igor', 'animals'."""
+    base = re.sub(r"[\(\[][^\)\]]*[\)\]]", " ", title or "").strip()
+    return norm(artist), norm(base or title or "")
