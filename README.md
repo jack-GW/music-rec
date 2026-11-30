@@ -28,11 +28,18 @@ Status: early but working end to end for one listener. Numbers below are from th
    continuous learning: each new signal rescoring the whole catalogue.
 3. **Feedback log** (`src/musicrec/feedback.py`). One append-only log per listener for
    every source: RYM ratings, app thumbs, app ratings. New sources only need an importer.
-4. **The Crate** (`src/musicrec/app.py`). A local web app to audition picks with cover
-   art and 30-second previews, and to give thumbs or 1-10 ratings.
-5. **Optional knowledge re-rank.** A frontier LLM reading the listener's ratings can score
-   a shortlist. It is the single strongest predictor but costs tokens per listener, so it
-   is an extra, not the core.
+4. **The Crate** (`src/musicrec/app.py`). A local web app to audition songs with cover art
+   and 30-second previews and rate them 1-10 (or thumbs). The queue is ordered by predicted
+   enjoyment plus an uncertainty bonus, so it learns while it plays; a "Dig" dial sinks the
+   well-known canon; **Teach mode** asks about well-known songs the model is least sure of,
+   chosen one at a time by posterior variance, with the model's guess hidden.
+5. **Catalogue.** 121k albums with community ratings plus 157k crawled from Deezer's
+   related-artist graph and placed by the text tower alone, which is how releases newer than
+   the rating data get recommended. All 278k are rescored in about a millisecond per verdict.
+6. **Optional knowledge re-rank.** A frontier LLM reading the listener's ratings can score
+   a shortlist. It is the single strongest predictor but costs tokens per listener, cannot be
+   trained, and adds only about five points of explained variance over the collaborative
+   model, so it is an opt-in toggle, not the core.
 
 ## What has been measured
 
@@ -46,10 +53,19 @@ Predicting held-out ratings for artists the model has never seen this listener r
 | 8B LLM embedding, ridge | 0.44 | name only |
 | Open 32B LLM reading the ratings in-context | 0.38 | name only |
 | Hybrid tower, album never rated by anyone | 0.50 | name only |
+| Same, with the 8B LLM fine-tuned on the ratings (LoRA) | 0.49 | name only |
+| Same, fine-tuned, with genres in the text | 0.51 | name + genres |
 | Community average rating | 0.65 | album has ratings |
 | Collaborative filtering | 0.66 | album has ratings |
 | Claude reading the ratings in-context | 0.70 | name only, API cost |
 | Claude + collaborative, stacked | 0.72 | both |
+
+Community consensus alone explains 45% of this listener's rating variance; the collaborative
+model lifts that to 54%, Claude to 59%, both to 60%.
+
+Fine-tuning the language model end to end (6,000 LoRA steps, `scripts/modal_finetune.py`) did not
+beat the frozen embedding: training loss kept falling while held-out error bottomed out at step
+2,000 and rose. At 2M ratings the limit is data, not adaptation.
 
 Take-aways so far: what the world says about a record predicts taste far better than how
 it sounds; collaborative data gets close to a frontier LLM for free where ratings exist;
@@ -61,6 +77,7 @@ only signal.
 ```
 pip install -e .
 python scripts/import_rym.py --export path/to/your-rym-export.csv   # your ratings -> feedback log
+python scripts/import_spotify.py path/to/spotify_export_folder        # optional: extended streaming history
 python scripts/build_queue.py                                       # score the catalogue, pick songs
 python -m musicrec.app                                              # open http://localhost:8096
 ```

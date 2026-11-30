@@ -33,6 +33,7 @@ Usage:
 Fetch results with e.g. `modal volume get music-rec-lb pilot/out/albums.parquet data/external/listenbrainz/`.
 """
 import json
+import os
 import time
 from pathlib import Path
 
@@ -45,6 +46,9 @@ vol = modal.Volume.from_name("music-rec-lb", create_if_missing=True)
 VOL = "/vol"
 LB_ROOT = "https://data.metabrainz.org/pub/musicbrainz/listenbrainz/"
 MAP_CPU, MAP_MEM_GB = 2.0, 8
+# The dump server is in Germany: one connection gives ~30 MB/s to Modal's eu region and ~6 MB/s to us-east. Pinning a
+# broad region bills 1.15x. Read where `modal run` is typed: LB_REGION= (empty) lets Modal place the map tasks anywhere.
+MAP_REGION = os.environ.get("LB_REGION", "eu") or None
 RED_CPU, RED_MEM_GB = 4.0, 16
 CMP_CPU, CMP_MEM_GB = 8.0, 32
 USD_PER_CORE_S, USD_PER_GIB_S = 0.0000131, 0.00000222  # modal.com/pricing, Nov 2026
@@ -505,7 +509,7 @@ def _commit():
     vol.commit()
 
 
-@app.function(image=image, volumes={VOL: vol}, cpu=MAP_CPU, memory=MAP_MEM_GB * 1024, timeout=4 * 3600,
+@app.function(image=image, volumes={VOL: vol}, cpu=MAP_CPU, memory=MAP_MEM_GB * 1024, timeout=4 * 3600, region=MAP_REGION,
               retries=modal.Retries(max_retries=2, initial_delay=15.0, backoff_coefficient=2.0))
 def map_shard(url: str, total: int, start: int, end: int, shard: int, tag: str, buckets: int) -> dict:
     root = f"{VOL}/{tag}"
@@ -609,7 +613,8 @@ def pipeline(cfg: dict) -> dict:
         net_mb_s_per_worker=round(tot["net_bytes"] / 1e6 / max(tot["net_s"], 1e-9), 1),
         dump_mb_s_per_worker=round(tot["file_bytes"] / 1e6 / max(tot["wall_s"], 1e-9), 1),
         listens_s_per_worker=round(tot["rows"] / max(tot["wall_s"], 1e-9)),
-        cost_usd=round(cost(tot["wall_s"], MAP_CPU, MAP_MEM_GB), 4),
+        region=cfg.get("region") or "any",
+        cost_usd=round(cost(tot["wall_s"], MAP_CPU, MAP_MEM_GB) * (1.15 if cfg.get("region") else 1.0), 4),
         shards=[{k: s[k] for k in ("shard", "start", "end", "files", "first_file", "last_file", "file_bytes", "net_bytes",
                                    "rows", "wall_s", "net_s", "sql_s", "write_s", "reconnects")}
                 | {"years": [min(map(int, s["years"])), max(map(int, s["years"]))] if s["years"] else []} for s in stats],
@@ -645,7 +650,7 @@ def pipeline(cfg: dict) -> dict:
 
 @app.local_entrypoint()
 def main(pilot: bool = False, full: bool = False, url: str = "", tag: str = "", stage: str = "all",
-         shard_gb: float = 4.0, workers: int = 16, buckets: int = 32, min_users: int = 5, items_min_users: int = 1,
+         shard_gb: float = 2.0, workers: int = 16, buckets: int = 32, min_users: int = 5, items_min_users: int = 1,
          fresh: bool = False):
     if stage not in ("all", "map", "reduce", "compact"):
         raise SystemExit("--stage must be one of all, map, reduce, compact")
@@ -659,7 +664,7 @@ def main(pilot: bool = False, full: bool = False, url: str = "", tag: str = "", 
         url = url or latest_spark_dump()
         tag = "full-" + url.rsplit("/", 1)[-1].split("-")[3]
     cfg = dict(pilot=pilot, url=url, tag=tag, stage=stage, shard_gb=shard_gb, workers=workers, buckets=buckets,
-               min_users=min_users, items_min_users=items_min_users, fresh=fresh)
+               min_users=min_users, items_min_users=items_min_users, fresh=fresh, region=MAP_REGION)
     print("config:", cfg)
     summary = pipeline.remote(cfg)
     out = Path(__file__).resolve().parents[1] / "data" / "cache" / f"listenbrainz_{tag}.json"
