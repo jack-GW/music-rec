@@ -1,5 +1,4 @@
-# personal exports and third-party datasets stay local
-data/raw/
+# third-party datasets and caches stay local
 data/external/
 data/cache/
 *.pt
