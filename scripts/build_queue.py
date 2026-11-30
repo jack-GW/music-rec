@@ -99,11 +99,21 @@ print(new.found.value_counts().to_dict())
 # ---- recent releases the rating data has never seen, placed by the text tower alone
 if EXTRA_ITEMS.exists() and args.fresh:
     X = pd.read_parquet(EXTRA_ITEMS)
-    X["cf"] = shrink(rec.predict()[rec.n_core:], np.nan, rec.b)
+    # With no ratings to lean on, trust the text tower more for albums that at least have an audience,
+    # and only consider artists within two hops of the listener's own in the related-artist graph.
+    trust = 0.45 + 0.35 * np.minimum(1.0, np.log10(X.fans.fillna(0) + 1) / 3.5)
+    X["cf"] = rec.b + (rec.predict()[rec.n_core:] - rec.b) * trust
+    if "hop" in X:
+        X = X[X.hop <= 2]
+    X = X[X.fans.fillna(0) >= 30]
     t = ROOT / "data/processed/teacher_labels.csv"
     X["claude"] = X.dz_album.map(pd.read_csv(t).set_index("dz_album").pred) if t.exists() else np.nan
     X["score"] = np.where(X.claude.notna(), 0.6 * X.claude + 0.4 * X.cf, X.cf)
-    side = X.title.str.contains(r"\b(live|director'?s cut|archives?|best (of|collection)|deluxe|remix(es)?|soundtrack|demos?|sessions?)\b", case=False, regex=True)
+    # a "new release" should be new music: drop reissues, anthologies, soundtracks and multi-title bundles
+    side = X.title.str.contains(
+        r"\b(live|director'?s cut|archives?|best (of|collection)|collection|anthology|masters|singles|deluxe|remix(es)?|remaster(ed)?|"
+        r"soundtrack|bande originale|banda sonora|original (motion picture|series|game|score)|ost|demos?|sessions?|anniversary|edition|"
+        r"(19|20)\d\d\s*[-–]\s*((19|20)\d\d|\d\d))\b| / ", case=False, regex=True)
     X = X[(X.year >= args.fresh_since) & (X.year <= pd.Timestamp.now().year) & ~side & ~X["item"].isin(rec.rated)
           & [base_key(a, b) not in rated_base for a, b in zip(X.artist, X.title)]]
 

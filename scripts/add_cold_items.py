@@ -40,6 +40,7 @@ ix = Index(A.artist, A.title, A["item"])
 covered = np.array([ix.find(str(a), strip_edition(str(t))) is not None for a, t in zip(d.artist, d.title)])
 d, V = d[~covered].reset_index(drop=True), V[~covered]
 d = d.assign(item=len(A) + np.arange(len(d)), year=pd.to_numeric(d.date.astype(str).str[:4], errors="coerce"), kind=d.type)
-d[["item", "dz_album", "artist", "title", "year", "kind", "fans"]].to_parquet(EXTRA_ITEMS, index=False)
+keep = ["item", "dz_album", "artist", "title", "year", "kind", "fans"] + [c for c in ("hop", "links") if c in d]
+d[keep].to_parquet(EXTRA_ITEMS, index=False)
 np.save(EXTRA_VECTORS, V)
 print(f"{covered.sum():,} already covered by the rating catalogue; added {len(d):,} cold-start releases (ids {len(A):,}-{len(A) + len(d) - 1:,})")
