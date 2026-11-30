@@ -1,0 +1,12 @@
+# personal exports and third-party datasets stay local
+data/raw/
+data/external/
+data/cache/
+*.pt
+*.npy
+*.parquet
+__pycache__/
+*.egg-info/
+.venv/
+.DS_Store
+.ipynb_checkpoints/

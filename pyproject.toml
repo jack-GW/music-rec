@@ -1,0 +1,13 @@
+[project]
+name = "musicrec"
+version = "0.0.1"
+description = "A personal music recommender trained on one listener's RateYourMusic ratings"
+requires-python = ">=3.11"
+dependencies = ["pandas", "numpy", "scikit-learn", "torch", "sentence-transformers", "rapidfuzz", "requests"]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
