@@ -19,42 +19,61 @@ EXTRA_ITEMS = MODELS / "extra_items.parquet"  # item id, Deezer album, artist, t
 EXTRA_VECTORS = MODELS / "extra_vectors.npy"
 
 
+LINKS = ROOT / "data" / "processed" / "links.csv"  # feedback key -> the same release in each item space
+
+
+def read_links() -> dict[str, dict]:
+    """Feedback keys ("rym:123", "track:456") resolved to rows of each item space. Identity resolution lives
+    here, outside the feedback log, so the log never has to change when a model or catalogue does."""
+    if not LINKS.exists():
+        return {}
+    d = pd.read_csv(LINKS, dtype=str, keep_default_na=False)
+    num = lambda v: int(v) if v else None
+    return {k: {"aoty": num(a), "lb_album": num(b), "lb_track": num(c)} for k, a, b, c in zip(d.key, d.aoty, d.lb_album, d.lb_track)}
+
+
+def write_links(rows: list[dict]) -> None:
+    """Add or replace links. rows: {"key": ..., "aoty": int|None, "lb_album": int|None, "lb_track": int|None}."""
+    cur = read_links()
+    for r in rows:
+        cur[r["key"]] = {k: r.get(k) for k in ("aoty", "lb_album", "lb_track")}
+    s = lambda v: "" if v is None or (isinstance(v, float) and v != v) else str(int(v))
+    LINKS.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([{"key": k, "aoty": s(v["aoty"]), "lb_album": s(v["lb_album"]), "lb_track": s(v["lb_track"])} for k, v in cur.items()]).to_csv(LINKS, index=False)
+
+
 def available(tag: str = "prod") -> bool:
     return (MODELS / f"hybrid_{tag}.npz").exists()
 
 
-class Recommender:
-    def __init__(self, user: str = "default", tag: str = "prod"):
-        V = np.load(MODELS / f"hybrid_{tag}.npz")["full"].astype(np.float32)
-        self.n_core = len(V)  # albums that have ratings in the training data
-        self.mu, self.sd = V.mean(0), V.std(0) + 1e-6
-        if EXTRA_VECTORS.exists():  # releases outside the rating data, placed by the text tower alone
-            V = np.concatenate([V, np.load(EXTRA_VECTORS).astype(np.float32)])
-        self.V = (V - self.mu) / self.sd
+class TasteModel:
+    """A listener's weight vector over one item space. Subclasses say which rows a feedback key points at."""
+
+    def __init__(self, V: np.ndarray, user: str):
+        self.V = V
         self.user = user
         self.n_signals = 0
         self.w = np.zeros(self.V.shape[1], np.float32)
         self.b = 6.5
         self.fit()
 
+    def resolve(self, key: str, links: dict) -> int | None:
+        raise NotImplementedError
+
     def labels(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(items, targets on the 1-10 scale, weights) from everything the listener has told us."""
-        track_item = {}
-        if TRACK_ITEMS.exists():
-            t = pd.read_csv(TRACK_ITEMS).dropna()
-            track_item = dict(zip(t.dz_track.astype(int), t["item"].astype(int)))
+        """(rows, targets on the 1-10 scale, weights) from everything the listener has told us."""
+        links = read_links()
         acc: dict[int, list[tuple[float, float]]] = {}
         for key, (target, weight) in feedback.labels(self.user).items():
-            kind, _, ident = key.partition(":")
-            item = int(ident) if kind == "aoty" else track_item.get(int(ident)) if kind == "track" else None
-            if item is not None and 0 <= item < len(self.V):
-                acc.setdefault(item, []).append((target, weight))
+            row = self.resolve(key, links)
+            if row is not None and 0 <= row < len(self.V):
+                acc.setdefault(int(row), []).append((target, weight))
         items = np.fromiter(acc, dtype=np.int64, count=len(acc))
         w = np.array([sum(x[1] for x in v) for v in acc.values()], np.float32)
         y = np.array([sum(x[0] * x[1] for x in v) for v in acc.values()], np.float32) / np.maximum(w, 1e-6)
         return items, y, np.minimum(w, 1.0)
 
-    def fit(self) -> "Recommender":
+    def fit(self) -> "TasteModel":
         items, y, w = self.labels()
         self.n_signals = len(items)
         d = self.V.shape[1]
@@ -112,6 +131,37 @@ class Recommender:
     def predict(self, items=None) -> np.ndarray:
         V = self.V if items is None else self.V[np.asarray(items, dtype=np.int64)]
         return V @ self.w + self.b
+
+
+class Recommender(TasteModel):
+    """Album space: community ratings plus the text tower (the hybrid model)."""
+
+    def __init__(self, user: str = "default", tag: str = "prod"):
+        V = np.load(MODELS / f"hybrid_{tag}.npz")["full"].astype(np.float32)
+        self.n_core = len(V)  # albums that have ratings in the training data
+        self.mu, self.sd = V.mean(0), V.std(0) + 1e-6
+        if EXTRA_VECTORS.exists():  # releases outside the rating data, placed by the text tower alone
+            V = np.concatenate([V, np.load(EXTRA_VECTORS).astype(np.float32)])
+        self._legacy = {}
+        if TRACK_ITEMS.exists():  # song -> album mapping written by older queue builds and by teach mode
+            t = pd.read_csv(TRACK_ITEMS).dropna()
+            self._legacy = dict(zip(t.dz_track.astype(int), t["item"].astype(int)))
+        super().__init__((V - self.mu) / self.sd, user)
+
+    def resolve(self, key: str, links: dict) -> int | None:
+        kind, _, ident = key.partition(":")
+        if kind == "aoty":
+            return int(ident)
+        link = links.get(key)
+        if link and link["aoty"] is not None:
+            return link["aoty"]
+        if kind == "track":
+            if not self._legacy or int(ident) not in self._legacy:  # teach mode appends while the app runs
+                if TRACK_ITEMS.exists():
+                    t = pd.read_csv(TRACK_ITEMS).dropna()
+                    self._legacy = dict(zip(t.dz_track.astype(int), t["item"].astype(int)))
+            return self._legacy.get(int(ident))
+        return None
 
 
 def shrink(pred, n, centre: float, k: float = 15.0, unknown: float = 0.7):

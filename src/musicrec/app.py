@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import feedback, recommender
+from . import feedback, listen, recommender
 from .catalog import cover
 from .deezer import album_tracks
 from .load import ROOT
@@ -46,6 +46,17 @@ def rec():
     if _rec is None and recommender.available():
         _rec = recommender.Recommender(USER)
     return _rec
+
+
+_lrec = None
+
+
+def lrec():
+    """The listener's taste model in the listening-behaviour space (songs and albums), if that model exists."""
+    global _lrec
+    if _lrec is None and listen.available():
+        _lrec = listen.ListenModel(USER)
+    return _lrec
 
 
 _pop = None
@@ -79,7 +90,7 @@ def item_names() -> dict:
 def queue() -> list[dict]:
     if not QUEUE.exists():
         return []
-    df = pd.read_csv(QUEUE)
+    df = pd.read_csv(QUEUE, dtype={"lb_track": str, "lb_album": str})
     df = df[df["found"] != "no"].dropna(subset=["dz_track"])
     df["dz_track"] = df["dz_track"].astype(int)
     seen = {e.item for e in feedback.read(USER)}
@@ -103,6 +114,31 @@ def queue() -> list[dict]:
             src = f"{int(cnt):,} listeners have rated it" if cnt == cnt else "no community ratings yet, placed from text alone"
             why.append(f"Nearest to records you love: {near}. ({src})" if near else None)
         df.loc[has, "why_model"] = why
+    # the listening-behaviour space scores the song itself when it knows it, else the song's album
+    lm = lrec()
+    df["pred_album_space"] = df["pred_model"]
+    if lm is not None and "lb_track" in df:
+        sp = lm.space
+        key = lambda v: int(v) if isinstance(v, str) and v else None
+        rows = [sp.track_row.get(key(t)) if sp.track_row.get(key(t)) is not None else sp.album_row.get(key(a))
+                for t, a in zip(df["lb_track"], df["lb_album"])]
+        known = np.array([r is not None for r in rows])
+        if known.any():
+            rr = np.array([r for r in rows if r is not None])
+            lb = recommender.shrink(lm.predict(rr), sp.n_users[rr], lm.b, k=sp.shrink_k).clip(1, 10)
+            df["pred_listen"] = np.nan
+            df.loc[known, "pred_listen"] = lb
+            is_song = np.array([sp.track_row.get(key(t)) is not None for t in df["lb_track"]])
+            # where both spaces know the pick, average them; the album space still carries more evidence per album
+            both_spaces = df["pred_model"].notna() & df["pred_listen"].notna()
+            df["pred_model"] = np.where(both_spaces, 0.5 * df["pred_model"] + 0.5 * df["pred_listen"], df["pred_model"].fillna(df["pred_listen"]))
+            df.loc[known, "sd"] = df.loc[known, "sd"].fillna(pd.Series(lm.uncertainty(rr), index=df.index[known]))
+            why_l = pd.Series(None, index=df.index, dtype=object)
+            song_rows = df.index[known & is_song]
+            if len(song_rows):
+                favs = lm.nearest_favourites(np.array([r for r, k, sgl in zip(rows, known, is_song) if k and sgl]))
+                why_l[song_rows] = ["Played by the listeners who play " + " and ".join(sp.name(f) for f in fv) if fv else None for fv in favs]
+            df["why_model"] = why_l.fillna(df["why_model"])
     # default ranking is the learned model alone; the knowledge re-rank is an opt-in blend
     both = df["pred_model"].notna() & claude.reindex(df.index).notna()
     df["pred_blend"] = np.where(both, 0.6 * claude.reindex(df.index) + 0.4 * df["pred_model"], df["pred_model"].fillna(claude.reindex(df.index)))
@@ -144,7 +180,7 @@ def stats() -> dict:
         "liked": sum(v > 0 for v in thumbs),
         "passed": sum(v < 0 for v in thumbs),
         "rated": sum(e.source == "app" and e.signal == "rating" for e in events),
-        "signals": rec().n_signals if rec() is not None else 0,
+        "signals": max([m.n_signals for m in (rec(), lrec()) if m is not None], default=0),
     }
 
 
@@ -163,8 +199,9 @@ def api_feedback(fb: Feedback):
     if fb.listened > 0:  # kept for future models; an explicit verdict always outranks it
         events.append(feedback.Event(item=key, signal="play", value=min(fb.listened / 30.0, 1.0), source="app"))
     feedback.append(USER, events)
-    if rec() is not None:
-        rec().fit()  # a few milliseconds: the next queue request is already re-ranked
+    for m in (rec(), lrec()):
+        if m is not None:
+            m.fit()  # a few milliseconds each: the next queue request is already re-ranked
     return {"ok": True, "stats": stats()}
 
 
@@ -184,7 +221,7 @@ def teach_pool() -> pd.DataFrame:
 TEACH_TRACKS = ROOT / "data" / "cache" / "teach_tracks.json"
 
 
-def teach_song(item: int, dz_album: int) -> dict | None:
+def teach_song(item: int, dz_album: int, artist: str = "") -> dict | None:
     """The best-known song on an album, remembered once looked up, and registered so that a
     verdict on the song reaches the taste model."""
     cache = json.loads(TEACH_TRACKS.read_text()) if TEACH_TRACKS.exists() else {}
@@ -195,9 +232,8 @@ def teach_song(item: int, dz_album: int) -> dict | None:
         else:
             t = max(tracks, key=lambda t: t["rank"])
             cache[str(item)] = {"dz_track": t["dz_track"], "song": t["title"]}
-            new = not recommender.TRACK_ITEMS.exists()
-            with recommender.TRACK_ITEMS.open("a") as f:
-                f.write(("dz_track,item\n" if new else "") + f"{t['dz_track']},{item}\n")
+            lb = lrec().space.exact_track(artist, t["title"]) if lrec() is not None else None
+            recommender.write_links([{"key": f"track:{t['dz_track']}", "aoty": item, "lb_album": None, "lb_track": lb}])
         TEACH_TRACKS.write_text(json.dumps(cache))
     return cache[str(item)]
 
@@ -215,7 +251,7 @@ def api_calibrate(n: int = 12):
     picks = pool.set_index("item").loc[r.most_informative(pool["item"].to_numpy(), 5 * n)].reset_index()
     items = []
     for _, x in picks.drop_duplicates("artist").iterrows():  # one question per artist at a time
-        t = teach_song(int(x["item"]), int(x.dz_album))
+        t = teach_song(int(x["item"]), int(x.dz_album), x.artist)
         if t and f"track:{t['dz_track']}" not in done:
             items.append({"item": int(x["item"]), "dz_track": t["dz_track"], "song": strip_edition(t["song"]), "artist": x.artist,
                           "album": x.title, "year": int(x.year) if pd.notna(x.year) else None, "genres": x.genres or "",

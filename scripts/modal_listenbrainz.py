@@ -3,8 +3,8 @@
 Source (CC0): the "spark" full export, published twice a month next to the JSON listens dump:
   https://data.metabrainz.org/pub/musicbrainz/listenbrainz/fullexport/listenbrainz-dump-<id>-<date>-<time>-full/
       listenbrainz-spark-dump-<id>-<date>-<time>-full.tar
-It is an UNCOMPRESSED tar of ~1,500 zstd parquet files (<=180 MB, ~2.3M listens each, oldest first), one row per
-listen: listened_at, created, user_id (integer, no user name), recording_msid, artist_name, artist_credit_id,
+It is an UNCOMPRESSED tar (263 GB in Nov 2026) of ~1,570 zstd parquet files (<=200 MB, ~2.2M listens each, oldest
+first), one row per listen: listened_at, created, user_id (integer, no user name), recording_msid, artist_name, artist_credit_id,
 release_name, release_mbid, recording_name, recording_mbid, artist_credit_mbids. Names are the MusicBrainz-mapped
 ones where the listen was mapped, the submitted ones otherwise. There is no release-group MBID in the dump.
 
@@ -27,10 +27,15 @@ Listens with an empty artist or track name are skipped; listens without a releas
 Users are ListenBrainz's integer user ids; no user names are read or written.
 
 Usage:
-  modal run scripts/modal_listenbrainz.py --pilot                      # 4 x 1 GiB slices, ~5 minutes, a few cents
-  modal run --detach scripts/modal_listenbrainz.py --full              # the whole export, resumable
+  modal run scripts/modal_listenbrainz.py --pilot                      # 4 x 1 GiB slices, ~2.5 minutes, ~$0.02
+  modal run --detach scripts/modal_listenbrainz.py --full              # the whole export; rerun to resume
   modal run scripts/modal_listenbrainz.py --tag full-2789 --stage compact --min-users 10    # re-cut the outputs
-Fetch results with e.g. `modal volume get music-rec-lb pilot/out/albums.parquet data/external/listenbrainz/`.
+--stage names the stage to start from (map, reduce, compact); the later ones always follow. A summary lands in
+data/cache/listenbrainz_<tag>.json and <tag>/summary.json; fetch tables with e.g.
+`modal volume get music-rec-lb full-2789/out/albums.parquet data/external/listenbrainz/`.
+
+Measured in the pilot (Nov 2026): the server gives ~100 MB/s in total however many connections share it, a map task
+in Modal's eu region handles ~17 MB/s of dump (~215k listens/s), so more than ~6 map workers only add cost.
 """
 import json
 import os
@@ -622,7 +627,7 @@ def pipeline(cfg: dict) -> dict:
 
     if stage in ("all", "map", "reduce"):
         t0 = time.time()
-        with ThreadPoolExecutor(max_workers=workers) as ex:
+        with ThreadPoolExecutor(max_workers=min(plan["buckets"], 16)) as ex:  # volume-bound, not server-bound
             red = list(ex.map(lambda b: reduce_bucket.remote(tag, b), range(plan["buckets"])))
         vol.reload()
         (root / "stage2").mkdir(parents=True, exist_ok=True)
@@ -650,7 +655,7 @@ def pipeline(cfg: dict) -> dict:
 
 @app.local_entrypoint()
 def main(pilot: bool = False, full: bool = False, url: str = "", tag: str = "", stage: str = "all",
-         shard_gb: float = 2.0, workers: int = 16, buckets: int = 32, min_users: int = 5, items_min_users: int = 1,
+         shard_gb: float = 2.0, workers: int = 6, buckets: int = 32, min_users: int = 5, items_min_users: int = 1,
          fresh: bool = False):
     if stage not in ("all", "map", "reduce", "compact"):
         raise SystemExit("--stage must be one of all, map, reduce, compact")

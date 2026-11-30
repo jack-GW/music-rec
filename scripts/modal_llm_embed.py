@@ -48,8 +48,8 @@ def embed(texts: list[str], model: str = "Qwen/Qwen3-Embedding-8B", save_as: str
     return buf.getvalue()
 
 
-@app.function(image=image, gpu="A100-80GB", volumes={"/cache": vol}, timeout=3600)
-def hidden(texts: list[str], model: str = "Qwen/Qwen2.5-32B-Instruct", layers: tuple = (0.5, 0.65, 0.8, 1.0)) -> bytes:
+@app.function(image=image, gpu=["A100-80GB", "H100"], volumes={"/cache": vol}, timeout=3600)
+def hidden(texts: list[str], model: str = "Qwen/Qwen2.5-32B-Instruct", layers: tuple = (0.5, 0.65, 0.8, 1.0), save_as: str = "") -> bytes:
     """Returns float16 array (n_texts, n_layers, d): last-token hidden state at several depths."""
     import io
 
@@ -70,6 +70,15 @@ def hidden(texts: list[str], model: str = "Qwen/Qwen2.5-32B-Instruct", layers: t
         with torch.no_grad():
             hs = llm(**x, output_hidden_states=True).hidden_states
         out.append(torch.stack([hs[j][:, -1].float() for j in idx], 1).cpu().numpy().astype(np.float16))
+    if save_as:  # one file per layer on the volume
+        import os
+
+        os.makedirs("/cache/out", exist_ok=True)
+        H = np.concatenate(out)
+        for k, f in enumerate(layers):
+            np.save(f"/cache/out/{save_as}_L{int(f * 100)}.npy", H[:, k])
+        vol.commit()
+        return b""
     buf = io.BytesIO()
     np.save(buf, np.concatenate(out))
     return buf.getvalue()
@@ -78,6 +87,10 @@ def hidden(texts: list[str], model: str = "Qwen/Qwen2.5-32B-Instruct", layers: t
 @app.local_entrypoint()
 def main(texts: str, out: str, which: str = "embed,hidden", prefix: str = "", volume_name: str = ""):
     t = json.loads(Path(texts).read_text())
+    if volume_name and which == "hidden":
+        hidden.remote(t, layers=(0.65, 1.0), save_as=volume_name)
+        print("saved to volume as", f"out/{volume_name}_L65.npy and _L100.npy")
+        return
     if volume_name:
         embed.remote(t, save_as=volume_name)
         print("saved to volume as", f"out/{volume_name}.npy")

@@ -17,13 +17,15 @@ from musicrec.deezer import album_tracks, match_album, match_track, norm
 from musicrec.load import ROOT, load_ratings
 from musicrec.match import Index, base_key
 from musicrec.catalog import cover
-from musicrec.recommender import EXTRA_ITEMS, Recommender, shrink
+from musicrec import listen
+from musicrec.recommender import EXTRA_ITEMS, Recommender, shrink, write_links
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--n", type=int, default=400)
 ap.add_argument("--user", default="default")
 ap.add_argument("--fresh", type=int, default=150, help="how many recent never-rated releases to add")
 ap.add_argument("--fresh-since", type=int, default=2024)
+ap.add_argument("--songs", type=int, default=600, help="how many songs to take straight from the listening-behaviour space")
 ap.add_argument("--min-ratings", type=int, default=8, help="skip albums with fewer community ratings than this")
 args = ap.parse_args()
 
@@ -133,11 +135,48 @@ if EXTRA_ITEMS.exists() and args.fresh:
     new = pd.concat([new, fresh], ignore_index=True)
     print(f"fresh releases: {(fresh.found != 'no').sum()} playable of {len(fresh)}")
 
+# ---- songs straight from the listening-behaviour space: every track there has its own score
+sp = lm = None
+if listen.available() and args.songs:
+    lm = listen.ListenModel(args.user)
+    sp = lm.space
+    T = sp.tracks.copy()
+    T["score"] = shrink(lm.predict(T.row.to_numpy()), T.n_users, lm.b, k=sp.shrink_k)
+    heard = set(lm.rated)
+    T = T[(T.n_users >= sp.min_users) & ~T.row.isin(heard)]
+    T = T[[base_key(a, t) not in rated_base for a, t in zip(T.artist_name, T.track_name)]]
+    T = T.sort_values("score", ascending=False)
+    T = T[T.groupby(T.artist_name.map(norm)).cumcount() < 2].head(args.songs)  # at most two songs per artist
+    favs = lm.nearest_favourites(T.row.to_numpy())
+
+    def resolve_song(arg) -> dict:
+        x, fav = arg
+        near = " and ".join(sp.name(f) for f in fav)
+        out = {"artist": x.artist_name, "song": x.track_name, "album": "", "year": np.nan, "kind": "song", "pred": round(float(x.score), 1),
+               "source": "listen", "new_artist": norm(x.artist_name) not in rated_artists, "found": "no", "claude": np.nan,
+               "lb_track": str(int(x.track_key)), "reason": f"Played by the listeners who play {near}" if near else ""}
+        hit = song_cache.get(out["lb_track"])
+        if hit is None:
+            t = match_track(x.artist_name, x.track_name)
+            hit = {"found": "no"} if not t else {"dz_track": t["track_ids"][0], "dz_album": t["dz_album"], "cover": t["cover"], "link": t["link"],
+                                                    "album": t.get("dz_album_title", ""), "song": t["dz_title"], "found": "song"}
+            song_cache[out["lb_track"]] = hit
+        return {**out, **hit}
+
+    SONGS = ROOT / "data/cache/queue_songs.json"
+    song_cache = json.loads(SONGS.read_text()) if SONGS.exists() else {}
+    with ThreadPoolExecutor(6) as ex:
+        songs = pd.DataFrame(list(ex.map(resolve_song, zip([x for _, x in T.iterrows()], favs))))
+    SONGS.write_text(json.dumps(song_cache))
+    songs = songs[[base_key(a, b) not in rated_base for a, b in zip(songs.artist, songs.album.fillna(""))]]  # song from an album already rated
+    new = pd.concat([new, songs], ignore_index=True)
+    print(f"songs from the listening space: {(songs.found != 'no').sum()} playable of {len(songs)}")
+
 q = ROOT / "data/processed/recs_resolved.csv"
-old = pd.read_csv(q) if q.exists() else pd.DataFrame()
-old = old[~old.get("source", pd.Series(dtype=str)).isin(["catalogue", "fresh"])] if len(old) else old
+old = pd.read_csv(q, dtype={"lb_track": str, "lb_album": str}) if q.exists() else pd.DataFrame()
+old = old[~old.get("source", pd.Series(dtype=str)).isin(["catalogue", "fresh", "listen"])] if len(old) else old
 have = {(norm(str(a)), norm(str(b))) for a, b in zip(old.get("artist", []), old.get("album", []))}
-new = new[[(norm(a), norm(b)) not in have for a, b in zip(new.artist, new.album)]]
+new = new[[(norm(a), norm(str(b))) not in have or src == "listen" for a, b, src in zip(new.artist, new.album, new.source)]]
 out = pd.concat([old, new], ignore_index=True).sort_values("pred", ascending=False)
 # link hand-picked rows to catalogue items too, so the taste model can rescore them
 ix = Index(A.artist, A.title, A["item"])
@@ -147,9 +186,21 @@ miss = out["item"].isna()
 out.loc[miss, "item"] = [ix.find(str(a), str(b)) for a, b in zip(out.artist[miss], out.album[miss])]
 if "claude" not in out:
     out["claude"] = np.nan
-gen = out.claude.isna() & (out.source != "catalogue")
+gen = out.claude.isna() & out.source.isin(["songs", "deepcuts", "gaps"])
 out.loc[gen, "claude"] = out.pred[gen] - 0.9  # picks made in "recommend" mode run about 0.9 hotter than scored ones
+for c in ("lb_track", "lb_album"):
+    if c not in out:
+        out[c] = None
+    out[c] = out[c].astype(object).where(out[c].notna(), None)
+if sp is not None:  # so that a verdict on any pick, from any lane, also teaches the song-level model
+    todo = out.lb_track.isna() & out.song.notna()
+    out.loc[todo, "lb_track"] = [(lambda k: None if k is None else str(k))(sp.find_track(str(a), str(t))) for a, t in zip(out.artist[todo], out.song[todo])]
+    todo = out.lb_album.isna() & out.album.notna() & (out.album.astype(str) != "")
+    out.loc[todo, "lb_album"] = [(lambda k: None if k is None else str(k))(sp.find_album(str(a), str(t))) for a, t in zip(out.artist[todo], out.album[todo])]
 out.to_csv(q, index=False)
+num = lambda v: None if v is None or v != v or v == "" else int(float(v)) if isinstance(v, float) else int(v)
+write_links([{"key": f"track:{int(x.dz_track)}", "aoty": num(x["item"]), "lb_album": num(x.lb_album), "lb_track": num(x.lb_track)}
+             for _, x in out.dropna(subset=["dz_track"]).iterrows()])
 out.dropna(subset=["dz_track", "item"])[["dz_track", "item"]].astype(int).to_csv(ROOT / "data/processed/track_items.csv", index=False)
 print(f"{out['item'].notna().sum()} of {len(out)} picks linked to the album catalogue")
 print(f"queue: {len(out)} picks ({(out.found != 'no').sum()} playable), {len(new)} new from the catalogue")
