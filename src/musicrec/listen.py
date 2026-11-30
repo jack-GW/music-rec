@@ -50,7 +50,13 @@ class Space:
         # keys are 64-bit: keep them as Python ints everywhere (a float would round them)
         self.album_row = {int(k): int(r) for k, r in zip(self.albums.album_key.to_numpy(np.uint64), self.albums.row)}
         self.track_row = {int(k): int(r) for k, r in zip(self.tracks.track_key.to_numpy(np.uint64), self.tracks.row)}
-        self.n_users = np.concatenate([self.albums.n_users.to_numpy(), self.tracks.n_users.to_numpy()])
+        # listeners per vector row (after variants were merged); older models lack the file
+        f = DIR / "n_users.npy"
+        self.n_users = np.load(f) if f.exists() else np.concatenate([self.albums.n_users.to_numpy(), self.tracks.n_users.to_numpy()])
+        if "variant" in self.tracks:  # keep variants for key lookups above, but list each song and album once
+            self.albums, self.tracks = self.albums[~self.albums.variant], self.tracks[~self.tracks.variant]
+        self._arow = dict(zip(self.albums.row.to_numpy(), range(len(self.albums))))
+        self._trow = dict(zip(self.tracks.row.to_numpy(), range(len(self.tracks))))
         self._ia = self._it = None
 
     # -- name matching (fuzzy indexes are slow to build, so only on demand: importers and queue builders)
@@ -80,10 +86,10 @@ class Space:
         return None
 
     def name(self, row: int) -> str:
-        if row < self.n_albums:
-            a = self.albums.iloc[row]
+        if row in self._arow:
+            a = self.albums.iloc[self._arow[row]]
             return f"{a.artist_name} – {a.release_name}"
-        t = self.tracks.iloc[row - self.n_albums]
+        t = self.tracks.iloc[self._trow[row]]
         return f"{t.artist_name} – {t.track_name}"
 
 
