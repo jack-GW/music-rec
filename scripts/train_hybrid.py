@@ -22,6 +22,7 @@ ap.add_argument("--tag", default="prod")
 ap.add_argument("--holdout", default="")
 ap.add_argument("--epochs", type=int, default=12)
 ap.add_argument("--d", type=int, default=64)
+ap.add_argument("--emb", default="data/cache/aoty/qwen3_emb_8b.npy", help="text embeddings, one row per catalogue album")
 args = ap.parse_args()
 
 EXT = ROOT / "data/external"
@@ -29,7 +30,7 @@ R = pd.read_parquet(EXT / "aoty/ratings.parquet")
 C = pd.read_parquet(EXT / "critics/ratings.parquet")
 C["user"] = pd.factorize(C.critic)[0] + R.user.max() + 1
 R = zscore_by_user(pd.concat([R, C[["user", "item", "rating"]]], ignore_index=True))
-E = np.load(ROOT / "data/cache/aoty/qwen3_emb_8b.npy")
+E = np.load(ROOT / args.emb)
 cold = pd.read_parquet(args.holdout)["item"].to_numpy() if args.holdout else None
 print(f"{len(R)} ratings, {R.user.max() + 1} raters, {len(E)} albums, holding out {0 if cold is None else len(cold)} albums", flush=True)
 

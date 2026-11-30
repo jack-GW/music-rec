@@ -266,7 +266,7 @@
   </section>
 
   <section class="notes" id="notes">
-    <div class="kicker"><span id="pos"></span><span class="tag src" id="src"></span><span class="tag" id="new" hidden>New artist</span></div>
+    <div class="kicker"><span id="pos"></span><span class="tag src" id="src"></span><span class="tag" id="new" hidden>New artist</span><span class="tag src" id="unsure" hidden title="The model is unusually unsure about this one, so your verdict teaches it a lot">Teaches a lot</span></div>
     <h1 id="title"></h1>
     <div><div class="by" id="artist"></div><div class="from" id="from"></div></div>
     <p class="why" id="why"></p>
@@ -325,7 +325,10 @@ const DIG = [["anything", 0], ["less obvious", 0.25], ["deeper", 0.5], ["deep cu
 // The learned model ranks alone unless the Claude re-rank is switched on.
 const score = x => S.claude ? x.pred_blend : x.pred_model;
 const why = x => (S.claude && x.why_claude) || x.why_model || x.why_claude || "";
-const rank = x => score(x) - DIG[S.dig][1] * Math.max(0, (x.pop == null ? 2.2 : x.pop) - 1.5);
+// Every verdict trains the model, so the queue is ordered to learn as well as to please: a pick the
+// model is unsure about gets a bonus worth its uncertainty, which fades as your ratings pin it down.
+const EXPLORE = 1.0;
+const rank = x => score(x) + EXPLORE * (x.sd || 0) - DIG[S.dig][1] * Math.max(0, (x.pop == null ? 2.2 : x.pop) - 1.5);
 function view() {
   const v = S.items.filter(x => score(x) != null && (S.filter === "all" || x.source === S.filter) && (!S.newOnly || x.new_artist));
   const back = v.filter(x => S.skipped.has(x.dz_track));  // skipped picks stay at the back
@@ -345,7 +348,7 @@ function renderTeach(animate) {
   if (!cur) return;
   $("cover").src = cur.cover;
   $("pred").textContent = "?"; $("pred-label").textContent = "your call";  // the model's guess stays hidden so it cannot anchor you
-  $("pos").textContent = "Teach mode"; $("src").textContent = "The model is unsure here"; $("new").hidden = true;
+  $("pos").textContent = "Teach mode"; $("src").textContent = "The model is unsure here"; $("new").hidden = true; $("unsure").hidden = true;
   $("title").textContent = cur.song; $("artist").textContent = cur.artist;
   $("from").textContent = [cur.album, cur.year].filter(Boolean).join(" · ");
   $("ext").href = cur.link;
@@ -404,6 +407,7 @@ function render(animate) {
   $("pos").textContent = "Pick № " + String(S.stats.liked + S.stats.passed + S.stats.rated + 1).padStart(3, "0");
   $("src").textContent = SRC[cur.source] || cur.source;
   $("new").hidden = !cur.new_artist;
+  $("unsure").hidden = !(cur.sd > 0.38);
   $("title").textContent = cur.song;
   $("artist").textContent = cur.artist;
   $("from").textContent = [cur.album, cur.year].filter(Boolean).join(" · ");

@@ -58,7 +58,7 @@ class Recommender:
         items, y, w = self.labels()
         self.n_signals = len(items)
         d = self.V.shape[1]
-        self.x_mean, self.A_inv = np.zeros(d), np.eye(d)
+        self.x_mean, self.A_inv, self.noise = np.zeros(d), np.eye(d), 1.5
         if len(items) >= 20:
             m = RidgeCV(alphas=np.logspace(-1, 4, 21)).fit(self.V[items], y, sample_weight=w)
             self.w, self.b = m.coef_.astype(np.float32), float(m.intercept_)
@@ -67,6 +67,8 @@ class Recommender:
             self.x_mean = np.average(X, axis=0, weights=w)
             Xc = (X - self.x_mean) * np.sqrt(w)[:, None]
             self.A_inv = np.linalg.inv(Xc.T @ Xc + m.alpha_ * np.eye(d))
+            resid = y - m.predict(self.V[items])
+            self.noise = float(np.sqrt(np.average(resid**2, weights=w)))
         self.rated = set(items.tolist())
         fav = y >= 8
         self.fav_items, self.fav_y = items[fav], y[fav]
@@ -82,6 +84,12 @@ class Recommender:
         sims = q @ f.T
         top = np.argsort(-sims, axis=1)[:, :k]
         return [[int(self.fav_items[j]) for j in row] for row in top]
+
+    def uncertainty(self, items) -> np.ndarray:
+        """Standard deviation of the predicted rating that comes from not knowing the listener well
+        enough yet (it shrinks as they rate more music like the item)."""
+        X = self.V[np.asarray(items, dtype=np.int64)].astype(np.float64) - self.x_mean
+        return self.noise * np.sqrt(np.einsum("ij,jk,ik->i", X, self.A_inv, X))
 
     def most_informative(self, items, k: int = 12) -> list[int]:
         """The k albums whose ratings would teach the model most, chosen one at a time: each pick

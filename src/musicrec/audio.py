@@ -87,13 +87,24 @@ class Clap:
         return torch.nn.functional.normalize(e, dim=-1).cpu().numpy()
 
 
+_clap: Clap | None = None
+
+
+def get_clap() -> Clap:
+    """One model per process: reloading it for every batch leaks GPU memory until the OS kills the job."""
+    global _clap
+    if _clap is None:
+        _clap = Clap()
+    return _clap
+
+
 def embed_tracks(track_ids: list[int], store: Store | None = None, batch: int = 16, delete_audio: bool = False) -> Store:
     """Embed every track id that has a preview on disk and is not already in the store."""
     store = store or Store()
     todo = [t for t in dict.fromkeys(track_ids) if t not in store and (AUDIO / f"{t}.mp3").exists()]
     if not todo:
         return store
-    clap = Clap()
+    clap = get_clap()
     with ThreadPoolExecutor(6) as ex:
         for i in range(0, len(todo), batch):
             chunk = todo[i : i + batch]

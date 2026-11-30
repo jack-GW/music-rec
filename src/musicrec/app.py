@@ -87,7 +87,7 @@ def queue() -> list[dict]:
     r = rec()
     claude = df["claude"] if "claude" in df else pd.Series(np.nan, index=df.index)
     df["why_claude"] = df["reason"].where(~df["reason"].astype(str).str.startswith(("Rated ", "Too new")), None)
-    df["pred_model"], df["why_model"] = np.nan, None
+    df["pred_model"], df["why_model"], df["sd"] = np.nan, None, np.nan
     if r is not None and "item" in df:
         has = df["item"].notna()
         df = df[~(has & df["item"].isin(r.rated))].copy()
@@ -95,6 +95,7 @@ def queue() -> list[dict]:
         items = df.loc[has, "item"].astype(int).to_numpy()
         n = 10 ** df.loc[has, "item"].map(popularity())
         df.loc[has, "pred_model"] = recommender.shrink(r.predict(items), n, r.b).clip(1, 10)
+        df.loc[has, "sd"] = r.uncertainty(items)  # how unsure the model still is about this listener here
         names = item_names()
         why = []
         for item, favs, cnt in zip(items, r.nearest_favourites(items), n):
@@ -114,7 +115,7 @@ def queue() -> list[dict]:
     df["song"] = df["song"].astype(str).map(strip_edition).str.replace(r"\s*\((DAY|Live)\b[^)]*\)", "", regex=True)
     df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("Int64").astype(object).where(df["year"].notna(), None)
     cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "pred_model", "pred_blend", "why_model", "why_claude",
-            "source", "link", "new_artist", "scored_by", "pop"]
+            "source", "link", "new_artist", "scored_by", "pop", "sd"]
     return [{k: _clean(v) for k, v in r.items()} for r in df[[c for c in cols if c in df]].to_dict("records")]
 
 
