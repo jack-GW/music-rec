@@ -6,6 +6,7 @@ Writes data/processed/candidates.csv. All API responses are cached, so reruns ar
 import argparse
 import json
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 
@@ -48,6 +49,13 @@ rated = pd.read_csv(ROOT / "data" / "processed" / "rated_deezer.csv").dropna(sub
 seeds = Counter(rated["dz_artist_id"].astype(int))
 names: dict[int, str] = dict(zip(rated["dz_artist_id"].astype(int), rated["dz_artist"]))
 
+def warm(fn, ids):
+    """Fill the on-disk cache in parallel; the loops below then read from cache."""
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(fn, ids))
+
+
+warm(related, list(seeds))
 hop1: Counter = Counter()
 for n, a in enumerate(seeds):
     for r in related(a):
@@ -57,6 +65,7 @@ for n, a in enumerate(seeds):
         print("hop1", n, len(seeds), flush=True)
 hop1_only = [a for a in hop1 if a not in seeds]
 
+warm(related, hop1_only)
 hop2: Counter = Counter()
 for n, a in enumerate(hop1_only):
     for r in related(a):
@@ -73,6 +82,7 @@ rated_keys = {(norm(a), norm(t)) for a, t in zip(r.artist_latin, r.title)} | {(n
 rated_dz = set(rated["dz_album"].astype(int))
 
 rows = []
+warm(albums, list(seeds) + hop1_only + hop2_keep)
 pool = [(a, 0) for a in seeds] + [(a, 1) for a in hop1_only] + [(a, 2) for a in hop2_keep]
 for n, (aid, hop) in enumerate(pool):
     seen_titles = set()

@@ -94,6 +94,7 @@ def match_album(artist: str, title: str, alt_artist: str | None = None, min_scor
         "dz_tracks": best.get("nb_tracks"),
         "dz_type": best.get("record_type"),
         "dz_score": round(best_s, 1),
+        "cover": best.get("cover_medium", ""),
     }
 
 
@@ -175,5 +176,8 @@ def match_track(artist: str, title: str, alt_artist: str | None = None, min_scor
         "dz_tracks": 1,
         "dz_type": "track",
         "dz_score": round(best_s, 1),
+        "cover": best["album"].get("cover_medium", ""),
+        "dz_album_title": best["album"].get("title", ""),
+        "link": best.get("link", ""),
         "track_ids": [best["id"]],
     }
