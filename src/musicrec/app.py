@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from . import feedback, listen, recommender
 from .catalog import cover
-from .deezer import album_tracks
+from .deezer import album_tracks, norm
 from .load import ROOT
 from .match import strip_edition
 
@@ -150,10 +150,12 @@ def queue() -> list[dict]:
     df = df.sort_values("pred", ascending=False).drop_duplicates("dz_track")
     df = df[~df["dz_album"].duplicated() | df["dz_album"].isna()]
     df["pop"] = df["item"].map(popularity()) if "item" in df else np.nan
+    # variety: each further song by the same artist is nudged down the order (its shown score is unchanged)
+    df["spread"] = 0.3 * df.groupby(df["artist"].astype(str).map(norm)).cumcount()
     df["song"] = df["song"].astype(str).map(strip_edition).str.replace(r"\s*\((DAY|Live)\b[^)]*\)", "", regex=True)
     df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("Int64").astype(object).where(df["year"].notna(), None)
     cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "pred_model", "pred_blend", "why_model", "why_claude",
-            "source", "link", "new_artist", "scored_by", "pop", "sd"]
+            "source", "link", "new_artist", "scored_by", "pop", "sd", "spread"]
     return [{k: _clean(v) for k, v in r.items()} for r in df[[c for c in cols if c in df]].to_dict("records")]
 
 

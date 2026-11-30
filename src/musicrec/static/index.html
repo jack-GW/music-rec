@@ -329,7 +329,7 @@ const why = x => (S.claude && x.why_claude) || x.why_model || x.why_claude || ""
 // Every verdict trains the model, so the queue is ordered to learn as well as to please: a pick the
 // model is unsure about gets a bonus worth its uncertainty, which fades as your ratings pin it down.
 const EXPLORE = 1.0;
-const rank = x => score(x) + EXPLORE * (x.sd || 0) - DIG[S.dig][1] * Math.max(0, (x.pop == null ? 2.2 : x.pop) - 1.5);
+const rank = x => score(x) + EXPLORE * (x.sd || 0) - (x.spread || 0) - DIG[S.dig][1] * Math.max(0, (x.pop == null ? 2.2 : x.pop) - 1.5);
 function view() {
   const v = S.items.filter(x => score(x) != null && inLane(x) && (!S.newOnly || x.new_artist));
   const back = v.filter(x => S.skipped.has(x.dz_track));  // skipped picks stay at the back
