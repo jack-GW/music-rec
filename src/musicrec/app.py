@@ -58,6 +58,21 @@ def popularity() -> dict:
     return _pop
 
 
+_names = None
+
+
+def item_names() -> dict:
+    """catalogue item -> 'Artist – Title', for explanations."""
+    global _names
+    if _names is None:
+        _names = {}
+        f = ROOT / "data" / "external" / "aoty" / "albums.parquet"
+        if f.exists():
+            a = pd.read_parquet(f, columns=["item", "artist", "title"])
+            _names = dict(zip(a["item"], a["artist"] + " – " + a["title"]))
+    return _names
+
+
 def queue() -> list[dict]:
     if not QUEUE.exists():
         return []
@@ -67,24 +82,36 @@ def queue() -> list[dict]:
     seen = {e.item for e in feedback.read(USER)}
     df = df[~("track:" + df["dz_track"].astype(str)).isin(seen)]
     r = rec()
+    claude = df["claude"] if "claude" in df else pd.Series(np.nan, index=df.index)
+    df["why_claude"] = df["reason"].where(~df["reason"].astype(str).str.startswith(("Rated ", "Too new")), None)
+    df["pred_model"], df["why_model"] = np.nan, None
     if r is not None and "item" in df:
         has = df["item"].notna()
-        df = df[~(has & df["item"].isin(r.rated))]
+        df = df[~(has & df["item"].isin(r.rated))].copy()
         has = df["item"].notna()
-        model = pd.Series(np.nan, index=df.index)
-        model[has] = r.predict(df.loc[has, "item"].astype(int).to_numpy())
-        model[has] = recommender.shrink(model[has], 10 ** df.loc[has, "item"].map(popularity()), r.b)
-        claude = df["claude"] if "claude" in df else pd.Series(np.nan, index=df.index)
-        # learned taste model blended with the optional knowledge re-rank; either alone when the other is missing
-        df["pred"] = np.where(model.notna() & claude.notna(), 0.6 * claude + 0.4 * model, model.fillna(claude)).clip(1, 10)
-        df["scored_by"] = np.where(model.notna(), "model", "knowledge")
+        items = df.loc[has, "item"].astype(int).to_numpy()
+        n = 10 ** df.loc[has, "item"].map(popularity())
+        df.loc[has, "pred_model"] = recommender.shrink(r.predict(items), n, r.b).clip(1, 10)
+        names = item_names()
+        why = []
+        for item, favs, cnt in zip(items, r.nearest_favourites(items), n):
+            near = " and ".join(names.get(f, "?") for f in favs)
+            src = f"{int(cnt):,} listeners have rated it" if cnt == cnt else "no community ratings yet, placed from text alone"
+            why.append(f"Nearest to records you love: {near}. ({src})" if near else None)
+        df.loc[has, "why_model"] = why
+    # default ranking is the learned model alone; the knowledge re-rank is an opt-in blend
+    both = df["pred_model"].notna() & claude.reindex(df.index).notna()
+    df["pred_blend"] = np.where(both, 0.6 * claude.reindex(df.index) + 0.4 * df["pred_model"], df["pred_model"].fillna(claude.reindex(df.index)))
+    df["pred"] = df["pred_model"].fillna(df["pred_blend"])
+    df["scored_by"] = np.where(df["pred_model"].notna(), "model", "knowledge")
     # one song per album: the same record can arrive through several lanes
     df = df.sort_values("pred", ascending=False).drop_duplicates("dz_track")
     df = df[~df["dz_album"].duplicated() | df["dz_album"].isna()]
     df["pop"] = df["item"].map(popularity()) if "item" in df else np.nan
     df["song"] = df["song"].astype(str).map(strip_edition).str.replace(r"\s*\((DAY|Live)\b[^)]*\)", "", regex=True)
     df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("Int64").astype(object).where(df["year"].notna(), None)
-    cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "reason", "source", "link", "new_artist", "scored_by", "pop"]
+    cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "pred_model", "pred_blend", "why_model", "why_claude",
+            "source", "link", "new_artist", "scored_by", "pop"]
     return [{k: _clean(v) for k, v in r.items()} for r in df[[c for c in cols if c in df]].to_dict("records")]
 
 
@@ -92,6 +119,7 @@ class Feedback(BaseModel):
     dz_track: int
     signal: str  # thumb | rating
     value: float
+    listened: float = 0.0  # seconds of the preview heard before the verdict
 
 
 @app.get("/")
@@ -122,7 +150,10 @@ def api_feedback(fb: Feedback):
         raise HTTPException(400, "rating must be 1-10")
     if fb.signal not in ("thumb", "rating"):
         raise HTTPException(400, "unknown signal")
-    feedback.append(USER, [feedback.Event(item=f"track:{fb.dz_track}", signal=fb.signal, value=fb.value, source="app")])
+    events = [feedback.Event(item=f"track:{fb.dz_track}", signal=fb.signal, value=fb.value, source="app")]
+    if fb.listened > 0:  # kept for future models; an explicit verdict always outranks it
+        events.append(feedback.Event(item=f"track:{fb.dz_track}", signal="play", value=min(fb.listened / 30.0, 1.0), source="app"))
+    feedback.append(USER, events)
     if rec() is not None:
         rec().fit()  # a few milliseconds: the next queue request is already re-ranked
     return {"ok": True}

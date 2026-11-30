@@ -61,7 +61,20 @@ class Recommender:
             m = RidgeCV(alphas=np.logspace(-1, 4, 21)).fit(self.V[items], y, sample_weight=w)
             self.w, self.b = m.coef_.astype(np.float32), float(m.intercept_)
         self.rated = set(items.tolist())
+        fav = y >= 8
+        self.fav_items, self.fav_y = items[fav], y[fav]
         return self
+
+    def nearest_favourites(self, items, k: int = 2) -> list[list[int]]:
+        """For each item, the listener's highly rated albums whose vectors point the same way.
+        The model's own answer to 'why this?': no text generation involved."""
+        if not len(self.fav_items):
+            return [[] for _ in items]
+        unit = lambda X: X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-9)
+        q, f = unit(self.V[np.asarray(items, dtype=np.int64)][:, :-1]), unit(self.V[self.fav_items][:, :-1])
+        sims = q @ f.T
+        top = np.argsort(-sims, axis=1)[:, :k]
+        return [[int(self.fav_items[j]) for j in row] for row in top]
 
     def predict(self, items=None) -> np.ndarray:
         V = self.V if items is None else self.V[np.asarray(items, dtype=np.int64)]
