@@ -6,7 +6,7 @@
 <title>The Crate</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Anton&family=DM+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@1,6..72,400;1,6..72,500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root {
     --paper: #efe7d6;
@@ -16,24 +16,17 @@
     --blue: #2a3fd6;
     --muted: #867c6a;
     --display: "Anton", "Haettenschweiler", "Impact", sans-serif;
-    --serif: "Newsreader", "Iowan Old Style", Georgia, serif;
     --mono: "DM Mono", ui-monospace, "SF Mono", Menlo, monospace;
   }
   * { box-sizing: border-box; margin: 0; }
   html, body { min-height: 100%; }
-  body {
-    background: var(--paper);
-    color: var(--ink);
-    font-family: var(--mono);
-    font-size: 13px;
-    overflow-x: hidden;
-  }
+  body { background: var(--paper); color: var(--ink); font-family: var(--mono); font-size: 13px; overflow-x: hidden; }
   /* paper grain */
   body::before {
     content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 50; opacity: .22; mix-blend-mode: multiply;
     background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
   }
-  /* halftone corner, misregistered like a two-colour print */
+  /* halftone corner */
   body::after {
     content: ""; position: fixed; right: -12vw; top: -14vw; width: 52vw; height: 52vw; pointer-events: none; z-index: 0;
     background: radial-gradient(circle, var(--blue) 0 1.6px, transparent 1.9px) 0 0 / 11px 11px;
@@ -42,48 +35,18 @@
     opacity: .34;
   }
 
-  header {
-    position: relative; z-index: 2;
-    display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap;
-    padding: 22px clamp(18px, 4vw, 56px) 14px;
-    border-bottom: 2px solid var(--ink);
-  }
-  .mark { font-family: var(--display); font-size: 34px; line-height: .9; letter-spacing: .01em; text-transform: uppercase; }
-  .mark small { display: block; font-family: var(--mono); font-size: 11px; letter-spacing: .14em; color: var(--muted); margin-top: 7px; }
-  .tally { display: flex; gap: 22px; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; }
-  .tally b { font-family: var(--display); font-weight: 400; font-size: 26px; letter-spacing: 0; display: block; line-height: 1; }
-  .tally .hot b { color: var(--hot); }
-
-  nav {
-    position: relative; z-index: 2;
-    display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
-    padding: 12px clamp(18px, 4vw, 56px);
-  }
-  nav button {
-    font: 500 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase;
-    background: transparent; color: var(--ink); border: 1.5px solid var(--ink); padding: 8px 12px; cursor: pointer;
-    transition: transform .12s, box-shadow .12s;
-  }
-  nav button:hover { transform: translate(-2px, -2px); box-shadow: 3px 3px 0 var(--ink); }
-  nav button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
-  nav .gap { flex: 1; }
-  .dial { display: flex; align-items: center; gap: 10px; font: 500 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; border: 1.5px solid var(--ink); padding: 5px 12px; }
-  .dial output { min-width: 9ch; color: var(--hot); }
-  .dial input { -webkit-appearance: none; appearance: none; width: 84px; height: 14px; background: transparent; cursor: pointer; }
-  .dial input::-webkit-slider-runnable-track { height: 2px; background: var(--ink); }
-  .dial input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -5px; background: var(--hot); border: 1.5px solid var(--ink); }
-  .dial input::-moz-range-track { height: 2px; background: var(--ink); }
-  .dial input::-moz-range-thumb { width: 10px; height: 10px; border-radius: 0; background: var(--hot); border: 1.5px solid var(--ink); }
+  header { position: relative; z-index: 2; padding: 22px clamp(18px, 4vw, 56px) 0; }
+  .mark { font-family: var(--display); font-size: 30px; line-height: .9; text-transform: uppercase; }
 
   .stage {
     position: relative; z-index: 2;
     display: grid; grid-template-columns: minmax(280px, 44%) 1fr; gap: clamp(28px, 6vw, 96px); align-items: center;
-    padding: clamp(20px, 4vw, 54px) clamp(18px, 4vw, 56px) 30px;
-    min-height: 62vh;
+    padding: clamp(20px, 4vw, 54px) clamp(18px, 4vw, 56px);
+    min-height: calc(100vh - 60px);
   }
 
-  /* ---- sleeve ---- */
-  .sleeve { position: relative; aspect-ratio: 1; max-width: 560px; width: 100%; justify-self: center; transition: transform .34s cubic-bezier(.5,0,.2,1), opacity .3s; }
+  .sleeve { position: relative; aspect-ratio: 1; max-width: 560px; width: 100%; justify-self: center; cursor: pointer;
+    transition: transform .34s cubic-bezier(.5,0,.2,1), opacity .3s; }
   .sleeve.out-left  { transform: translateX(-70%) rotate(-14deg); opacity: 0; }
   .sleeve.out-right { transform: translateX(70%) rotate(14deg); opacity: 0; }
   .sleeve.in { animation: drop .42s cubic-bezier(.2,.9,.3,1.2) both; }
@@ -97,132 +60,66 @@
     box-shadow: 0 0 0 2px var(--ink);
   }
   .disc::after { content: ""; position: absolute; inset: 48.5%; border-radius: 50%; background: var(--paper); }
-  .playing .disc { transform: translateX(17%); }
   .playing .disc { animation: spin 2.4s linear infinite; }
   @keyframes spin { from { transform: translateX(17%) rotate(0); } to { transform: translateX(17%) rotate(360deg); } }
   .cover {
     position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block;
-    border: 2px solid var(--ink); background: var(--paper-2);
-    transform: rotate(-1.6deg);
+    border: 2px solid var(--ink); background: var(--paper-2); transform: rotate(-1.6deg);
     box-shadow: 12px 12px 0 var(--blue), 12px 12px 0 2px var(--ink);
   }
   .sticker {
-    position: absolute; right: -5%; top: -6%; width: 27%; aspect-ratio: 1; border-radius: 50%;
-    background: var(--hot); color: var(--ink); border: 2px solid var(--ink);
-    display: grid; place-content: center; text-align: center; transform: rotate(11deg);
-    box-shadow: 4px 4px 0 var(--ink);
+    position: absolute; right: -5%; top: -6%; width: 24%; aspect-ratio: 1; border-radius: 50%;
+    background: var(--hot); border: 2px solid var(--ink); display: grid; place-content: center; transform: rotate(11deg);
+    box-shadow: 4px 4px 0 var(--ink); font-family: var(--display); font-size: clamp(28px, 4.2vw, 54px); line-height: 1;
   }
-  .sticker b { font-family: var(--display); font-weight: 400; font-size: clamp(30px, 4.6vw, 58px); line-height: .9; }
-  .sticker span { font-size: clamp(7px, .8vw, 10px); letter-spacing: .16em; text-transform: uppercase; }
 
-  /* ---- notes ---- */
   .notes > * { animation: rise .5s cubic-bezier(.2,.8,.2,1) both; }
-  .notes > :nth-child(2) { animation-delay: .04s; } .notes > :nth-child(3) { animation-delay: .08s; }
-  .notes > :nth-child(4) { animation-delay: .12s; } .notes > :nth-child(5) { animation-delay: .16s; }
-  .notes > :nth-child(6) { animation-delay: .20s; } .notes > :nth-child(7) { animation-delay: .24s; }
+  .notes > :nth-child(2) { animation-delay: .05s; } .notes > :nth-child(3) { animation-delay: .1s; }
+  .notes > :nth-child(4) { animation-delay: .15s; } .notes > :nth-child(5) { animation-delay: .2s; }
+  .notes > :nth-child(6) { animation-delay: .25s; }
   @keyframes rise { from { transform: translateY(14px); opacity: 0; } }
-  .kicker { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
-  .tag { color: var(--paper); background: var(--blue); padding: 3px 7px; }
-  .tag.src { background: transparent; color: var(--ink); border: 1.5px solid var(--ink); padding: 2px 6px; }
   h1 {
     font-family: var(--display); font-weight: 400; text-transform: uppercase;
     font-size: clamp(40px, 6.4vw, 104px); line-height: .92; letter-spacing: .005em;
-    margin: 14px 0 16px; text-wrap: balance; overflow-wrap: anywhere;
+    margin-bottom: 18px; text-wrap: balance; overflow-wrap: anywhere;
   }
   .by { font-size: 15px; letter-spacing: .1em; text-transform: uppercase; display: flex; align-items: center; gap: 12px; }
   .by::before { content: ""; width: 34px; height: 3px; background: var(--hot); flex: none; }
-  .from { margin-top: 6px; margin-left: 46px; color: var(--muted); font-size: 12px; letter-spacing: .04em; }
-  .why { font-family: var(--serif); font-style: italic; font-size: clamp(19px, 1.7vw, 25px); line-height: 1.28; margin: 26px 0 26px; max-width: 34ch; position: relative; padding-left: 26px; }
-  .why::before { content: "“"; position: absolute; left: -4px; top: -10px; font-size: 3em; line-height: 1; color: var(--hot); }
+  .from { margin: 6px 0 30px 46px; color: var(--muted); font-size: 12px; letter-spacing: .04em; }
 
-  .player { display: flex; align-items: center; gap: 14px; margin-bottom: 26px; }
+  .player { display: flex; align-items: center; gap: 16px; margin-bottom: 30px; max-width: 540px; }
   .play {
     width: 58px; height: 58px; border-radius: 50%; border: 2px solid var(--ink); background: var(--ink); color: var(--paper);
     cursor: pointer; display: grid; place-content: center; flex: none; transition: transform .12s, box-shadow .12s;
   }
   .play:hover { transform: translate(-2px, -2px); box-shadow: 4px 4px 0 var(--hot); }
   .play svg { width: 20px; height: 20px; fill: currentColor; }
-  .bar { flex: 1; max-width: 300px; height: 14px; position: relative; cursor: pointer; }
+  .bar { flex: 1; height: 14px; position: relative; cursor: pointer; }
   .bar::before { content: ""; position: absolute; left: 0; right: 0; top: 6px; height: 2px; background: var(--ink); }
   .bar i { position: absolute; left: 0; top: 3px; height: 8px; width: 0; background: var(--hot); border: 1.5px solid var(--ink); }
-  .time { font-size: 11px; color: var(--muted); min-width: 74px; }
-  .ext { color: var(--ink); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; text-underline-offset: 3px; }
 
-  .verdict { display: flex; gap: 14px; flex-wrap: wrap; }
-  .verdict button {
-    font-family: var(--display); font-size: 30px; letter-spacing: .03em; text-transform: uppercase; line-height: 1;
-    padding: 16px 30px 14px; border: 2px solid var(--ink); cursor: pointer; display: flex; align-items: baseline; gap: 12px;
-    transition: transform .12s, box-shadow .12s;
-  }
-  .verdict kbd, .keys kbd { font: 500 10px/1 var(--mono); letter-spacing: .08em; border: 1.5px solid currentColor; padding: 3px 5px; }
-  .nope { background: transparent; color: var(--ink); }
-  .yes  { background: var(--hot); color: var(--ink); box-shadow: 6px 6px 0 var(--ink); }
-  .verdict button:hover { transform: translate(-3px, -3px); box-shadow: 9px 9px 0 var(--ink); }
-  .verdict button:active { transform: translate(2px, 2px); box-shadow: 2px 2px 0 var(--ink); }
-
-  .rate { margin-top: 22px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  .rate span { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
-  .rate ol { list-style: none; display: flex; padding: 0; }
+  .rate { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(10, 1fr); max-width: 540px; }
   .rate button {
-    width: 34px; height: 34px; margin-left: -1.5px; border: 1.5px solid var(--ink); background: transparent; color: var(--ink);
-    font: 500 12px/1 var(--mono); cursor: pointer;
+    width: calc(100% + 2px); height: 56px; margin-left: -2px; border: 2px solid var(--ink); background: transparent; color: var(--ink);
+    font: 400 24px/1 var(--display); cursor: pointer; transition: transform .1s;
   }
-  .rate ol:hover button { background: var(--ink); color: var(--paper); }
-  .rate ol button:hover ~ button, .rate ol li:hover ~ li button { background: transparent; color: var(--ink); }
-  .keys { margin-top: 26px; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); display: flex; gap: 16px; flex-wrap: wrap; }
-  .keys button { background: none; border: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; padding: 0; }
-  .keys button:hover { color: var(--ink); }
+  .rate:hover button { background: var(--hot); }
+  .rate li:hover ~ li button { background: transparent; }
+  .rate li:hover button { transform: translateY(-4px); box-shadow: 0 4px 0 var(--ink); }
 
-  /* ---- up next ---- */
-  .crate { position: relative; z-index: 2; border-top: 2px solid var(--ink); padding: 16px clamp(18px, 4vw, 56px) 40px; }
-  .crate h2 { font: 500 11px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; margin-bottom: 14px; display: flex; gap: 10px; align-items: center; }
-  .crate h2::after { content: ""; flex: 1; height: 1.5px; background: repeating-linear-gradient(90deg, var(--ink) 0 6px, transparent 6px 11px); }
-  .row { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 16px 14px; }
-  .row button { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; color: var(--ink); font: inherit; }
-  .row img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; border: 1.5px solid var(--ink); background: var(--paper-2); transition: transform .14s, box-shadow .14s; }
-  .row button:hover img { transform: translate(-3px, -3px) rotate(-1.5deg); box-shadow: 5px 5px 0 var(--hot); }
-  .row b { display: block; font-weight: 500; font-size: 11px; margin-top: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row em { display: block; font-style: normal; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .skip {
+    margin-top: 20px; background: none; border: 0; padding: 0; cursor: pointer; color: var(--muted);
+    font: 500 12px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; border-bottom: 1.5px solid currentColor; padding-bottom: 3px;
+  }
+  .skip:hover { color: var(--ink); }
 
-  .empty { position: relative; z-index: 2; padding: 16vh clamp(18px, 4vw, 56px); display: none; }
-  .empty h1 { max-width: 12ch; }
-  .empty p { font-family: var(--serif); font-style: italic; font-size: 22px; max-width: 40ch; }
-  .is-empty .stage, .is-empty .crate { display: none; }
+  .empty { position: relative; z-index: 2; padding: 22vh clamp(18px, 4vw, 56px); display: none; }
+  .is-empty .stage { display: none; }
   .is-empty .empty { display: block; }
-
-  /* teach mode: same stage, no audio, questions chosen by the model */
-  .mode { font: 500 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; cursor: pointer; margin-left: auto; align-self: center;
-    background: var(--blue); color: var(--paper); border: 2px solid var(--ink); padding: 11px 14px; box-shadow: 4px 4px 0 var(--ink); transition: transform .12s, box-shadow .12s; }
-  .mode:hover { transform: translate(-2px, -2px); box-shadow: 6px 6px 0 var(--ink); }
-  .mode[aria-pressed="true"] { background: var(--hot); color: var(--ink); }
-  .teach { display: none; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
-  .teach button { font: 400 18px/1 var(--display); letter-spacing: .03em; text-transform: uppercase; background: transparent; color: var(--ink);
-    border: 2px solid var(--ink); padding: 9px 16px 8px; cursor: pointer; display: flex; align-items: baseline; gap: 8px; transition: transform .12s, box-shadow .12s; }
-  .teach button:hover { transform: translate(-2px, -2px); box-shadow: 5px 5px 0 var(--ink); }
-  .teach kbd { font: 500 10px/1 var(--mono); border: 1.5px solid currentColor; padding: 3px 5px; }
-  body.teaching .teach { display: flex; }
-  body.teaching .verdict, body.teaching #filters { display: none; }
-  body.teaching .sticker { background: var(--blue); color: var(--paper); }
-  body.teaching .cover { box-shadow: 12px 12px 0 var(--hot), 12px 12px 0 2px var(--ink); }
-
-  /* graded rating is the primary control; thumbs are the shortcut */
-  .rate { margin-top: 0; display: block; }
-  .rate-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 9px; flex-wrap: wrap; }
-  .rate-head b { font: 400 22px/1 var(--display); text-transform: uppercase; letter-spacing: .03em; }
-  .rate ol { display: grid; grid-template-columns: repeat(10, 1fr); max-width: 540px; }
-  .rate button { width: calc(100% + 2px); height: 56px; margin-left: -2px; border-width: 2px; font: 400 24px/1 var(--display); transition: transform .1s; }
-  .rate ol:hover button { background: var(--hot); color: var(--ink); }
-  .rate ol li:hover ~ li button { background: transparent; color: var(--ink); }
-  .rate ol li:hover button { transform: translateY(-4px); box-shadow: 0 4px 0 var(--ink); }
-  .verdict { margin-top: 18px; align-items: center; gap: 10px; }
-  .verdict .quick { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
-  .verdict button { font-size: 18px; padding: 9px 16px 8px; gap: 8px; }
-  .yes { box-shadow: 3px 3px 0 var(--ink); }
-  .verdict button:hover { transform: translate(-2px, -2px); box-shadow: 5px 5px 0 var(--ink); }
 
   :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
   @media (max-width: 860px) {
-    .stage { grid-template-columns: 1fr; }
+    .stage { grid-template-columns: 1fr; min-height: 0; }
     .sleeve { max-width: 78vw; }
     .sticker { right: -3%; }
   }
@@ -230,223 +127,75 @@
 </style>
 </head>
 <body>
-<header>
-  <div class="mark">The Crate<small>MUSIC-REC · PICKED FOR YOUR EARS</small></div>
-  <button id="mode" class="mode" aria-pressed="false" title="Rate well-known albums the model is least sure about. No listening needed.">Teach mode</button>
-  <div class="tally">
-    <div class="hot"><b id="t-liked">0</b>kept</div>
-    <div><b id="t-passed">0</b>passed</div>
-    <div><b id="t-rated">0</b>rated</div>
-    <div><b id="t-left">0</b>in the crate</div>
-    <div title="Ratings and thumbs the taste model is currently fitted on"><b id="t-signals">0</b>signals learned</div>
-  </div>
-</header>
+<header><div class="mark">The Crate</div></header>
 
-<nav id="filters" aria-label="Filter picks">
-  <button data-f="all" aria-pressed="true">Everything</button>
-  <button data-f="listen" aria-pressed="false" title="Songs scored individually by the model trained on listening behaviour">From listeners</button>
-  <button data-f="catalogue" aria-pressed="false" title="Albums scored by the model trained on community ratings">From ratings</button>
-  <button data-f="fresh" aria-pressed="false">New releases</button>
-  <button data-f="claude" aria-pressed="false" title="Candidates a language model suggested; still ranked by the learned model unless the re-rank is on">Claude's finds</button>
-  <span class="gap"></span>
-  <label class="dial" title="How far from the well-known canon to dig">Dig
-    <input id="dig" type="range" min="0" max="3" step="1" value="0" aria-label="How far from the canon to dig">
-    <output id="dig-label">anything</output>
-  </label>
-  <button id="new-only" aria-pressed="false">New artists only</button>
-  <button id="claude-mode" aria-pressed="false" title="Blend in a language model's reading of your ratings. Off by default: the learned model ranks alone.">Claude re-rank</button>
-</nav>
-
-<main class="stage" id="stage">
-  <section class="sleeve" id="sleeve" aria-hidden="true">
+<main class="stage">
+  <section class="sleeve" id="sleeve" role="button" tabindex="0" aria-label="Play or pause the preview">
     <div class="disc"></div>
     <img class="cover" id="cover" alt="">
-    <div class="sticker"><div><b id="pred"></b><br><span id="pred-label">predicted</span></div></div>
+    <div class="sticker" id="pred" aria-label="Predicted rating"></div>
   </section>
 
   <section class="notes" id="notes">
-    <div class="kicker"><span id="pos"></span><span class="tag src" id="src"></span><span class="tag" id="new" hidden>New artist</span><span class="tag src" id="unsure" hidden title="The model is unusually unsure about this one, so your verdict teaches it a lot">Teaches a lot</span></div>
     <h1 id="title"></h1>
-    <div><div class="by" id="artist"></div><div class="from" id="from"></div></div>
-    <p class="why" id="why"></p>
+    <div class="by" id="artist"></div>
+    <div class="from" id="from"></div>
     <div class="player">
-      <button class="play" id="play" aria-label="Play preview">
-        <svg viewBox="0 0 20 20" id="play-icon"><path d="M5 2.5v15l13-7.5z"/></svg>
-      </button>
+      <button class="play" id="play" aria-label="Play preview"><svg viewBox="0 0 20 20"><path id="play-icon" d="M5 2.5v15l13-7.5z"/></svg></button>
       <div class="bar" id="bar" role="slider" aria-label="Preview position" aria-valuemin="0" aria-valuemax="30" aria-valuenow="0" tabindex="-1"><i id="fill"></i></div>
-      <span class="time" id="time">0:00 / 0:30</span>
-      <a class="ext" id="ext" target="_blank" rel="noopener">Full track ↗</a>
     </div>
-    <div class="rate">
-      <div class="rate-head"><b>Your rating</b><span>1 hated it · 10 all-time favourite</span></div>
-      <ol id="rate"></ol>
-    </div>
-    <div class="verdict">
-      <span class="quick">or just</span>
-      <button class="nope" id="nope"><kbd>←</kbd>Nope</button>
-      <button class="yes" id="yes">Yes<kbd>→</kbd></button>
-    </div>
-    <div class="teach">
-      <button id="unheard"><kbd>H</kbd>Haven't heard it</button>
-      <button id="tskip"><kbd>S</kbd>Not sure, skip</button>
-    </div>
-    <div class="keys">
-      <span><kbd>space</kbd> play</span><span><kbd>1</kbd>–<kbd>0</kbd> rate</span>
-      <button id="skip"><kbd>S</kbd> skip for now</button>
-    </div>
+    <ol class="rate" id="rate" aria-label="Rate this song from 1 to 10"></ol>
+    <button class="skip" id="skip">Skip</button>
   </section>
 </main>
 
-<section class="crate">
-  <h2>Up next</h2>
-  <div class="row" id="row"></div>
-</section>
-
-<section class="empty">
-  <h1>The crate is empty.</h1>
-  <p>You have been through every pick in this filter. Change the filter above, or run the pipeline again for a fresh batch that has learned from your verdicts.</p>
-</section>
+<section class="empty"><h1>Empty.</h1></section>
 
 <audio id="audio" preload="none"></audio>
 
 <script>
+// Keys: space plays, 1-9 and 0 (=10) rate, S skips.
 const $ = id => document.getElementById(id);
-const S = { items: [], stats: { liked: 0, passed: 0, rated: 0 }, filter: "all", newOnly: false, dig: 0, claude: false, heard: 0, auto: false, busy: false, skipped: new Set(),
-            teaching: false, teach: [], tskipped: new Set() };
+const S = { items: [], skipped: new Set(), heard: 0, auto: false, busy: false };
 const audio = $("audio");
-const SRC = { songs: "Claude's find", deepcuts: "Claude's find", gaps: "Claude's find", catalogue: "From ratings", fresh: "New release", listen: "From listeners" };
-const LANE = { claude: ["songs", "deepcuts", "gaps"] };
-const inLane = x => S.filter === "all" || (LANE[S.filter] || [S.filter]).includes(x.source);
-const big = u => (u || "").replace("250x250", "800x800");
 const PLAY = "M5 2.5v15l13-7.5z", PAUSE = "M4 2.5h4.5v15H4zM11.5 2.5H16v15h-4.5z";
 
-// "Dig": each step takes more off a pick's score per tenfold of community ratings beyond ~30,
-// so widely rated canon sinks and lesser-known records rise. Picks with unknown popularity sit in the middle.
-const DIG = [["anything", 0], ["less obvious", 0.25], ["deeper", 0.5], ["deep cuts", 0.9]];
-// The learned model ranks alone unless the Claude re-rank is switched on.
-const score = x => S.claude ? x.pred_blend : x.pred_model;
-const why = x => (S.claude && x.why_claude) || x.why_model || x.why_claude || "";
-// Every verdict trains the model, so the queue is ordered to learn as well as to please: a pick the
-// model is unsure about gets a bonus worth its uncertainty, which fades as your ratings pin it down.
-const EXPLORE = 1.0;
-const rank = x => score(x) + EXPLORE * (x.sd || 0) - (x.spread || 0) - DIG[S.dig][1] * Math.max(0, (x.pop == null ? 2.2 : x.pop) - 1.5);
-function view() {
-  const v = S.items.filter(x => score(x) != null && inLane(x) && (!S.newOnly || x.new_artist));
-  const back = v.filter(x => S.skipped.has(x.dz_track));  // skipped picks stay at the back
-  return [...v.filter(x => !S.skipped.has(x.dz_track)).sort((a, b) => rank(b) - rank(a)), ...back];
-}
-
-async function loadTeach() {
-  const d = await fetch("/api/calibrate?n=13").then(r => r.json());
-  S.stats = d.stats;
-  S.teach = d.items.filter(x => !S.tskipped.has(x.item));
-}
-function renderTeach(animate) {
-  const cur = S.teach[0];
-  document.body.classList.toggle("is-empty", !cur);
-  $("t-liked").textContent = S.stats.liked; $("t-passed").textContent = S.stats.passed; $("t-rated").textContent = S.stats.rated;
-  $("t-left").textContent = S.items.length; $("t-signals").textContent = S.stats.signals || 0;
-  if (!cur) return;
-  $("cover").src = cur.cover;
-  $("pred").textContent = "?"; $("pred-label").textContent = "your call";  // the model's guess stays hidden so it cannot anchor you
-  $("pos").textContent = "Teach mode"; $("src").textContent = "The model is unsure here"; $("new").hidden = true; $("unsure").hidden = true;
-  $("title").textContent = cur.song; $("artist").textContent = cur.artist;
-  $("from").textContent = [cur.album, cur.year].filter(Boolean).join(" · ");
-  $("ext").href = cur.link;
-  $("why").textContent = "Rate the song if you know it; play the preview if you need a reminder. A quick honest number is what teaches the model.";
-  load(cur);
-  document.title = "Teach mode — The Crate";
-  if (animate) { $("sleeve").className = "sleeve in"; }
-  const row = $("row"); row.replaceChildren();
-  S.teach.slice(1).forEach(x => {
-    const b = document.createElement("button");
-    const img = new Image(); img.src = x.cover; img.alt = ""; img.loading = "lazy";
-    const t = document.createElement("b"); t.textContent = x.song;
-    const a = document.createElement("em"); a.textContent = x.artist;
-    b.append(img, t, a);
-    b.onclick = () => { S.teach = [x, ...S.teach.filter(y => y !== x)]; render(true); };
-    row.append(b);
-  });
-}
-async function teachAnswer(signal, value) {
-  const cur = S.teach[0];
-  if (!cur || S.busy) return;
-  S.busy = true;
-  $("sleeve").classList.add(signal === "rating" && value >= 7 ? "out-right" : "out-left");
-  const res = await fetch("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ dz_track: cur.dz_track, signal, value, listened: S.heard }) }).catch(() => null);
-  if (!res || !res.ok) { $("sleeve").className = "sleeve"; S.busy = false; alert("Could not save that answer — is the server still running?"); return; }
-  await loadTeach();  // the model has refitted: the next questions are chosen with this answer taken into account
-  S.busy = false;
-  render(true);
-}
-async function setMode(teaching) {
-  S.teaching = teaching;
-  document.body.classList.toggle("teaching", teaching);
-  $("mode").setAttribute("aria-pressed", teaching);
-  $("mode").textContent = teaching ? "Back to listening" : "Teach mode";
-  $("pred-label").textContent = "predicted";
-  stop(); S.auto = false;
-  if (teaching) await loadTeach();
-  else { const d = await fetch("/api/queue").then(r => r.json()); S.items = d.items; S.stats = d.stats; }
-  render(true);
+// Order: predicted enjoyment, plus a bonus where the model is unsure (so your verdict teaches it most),
+// minus a nudge for repeat artists.
+const rank = x => x.pred_model + (x.sd || 0) - (x.spread || 0);
+function queue() {
+  const v = S.items.filter(x => x.pred_model != null);
+  return [...v.filter(x => !S.skipped.has(x.dz_track)).sort((a, b) => rank(b) - rank(a)), ...v.filter(x => S.skipped.has(x.dz_track))];
 }
 
 function render(animate) {
-  if (S.teaching) return renderTeach(animate);
-  const v = view(), cur = v[0];
+  const cur = queue()[0];
   document.body.classList.toggle("is-empty", !cur);
-  $("t-liked").textContent = S.stats.liked;
-  $("t-passed").textContent = S.stats.passed;
-  $("t-rated").textContent = S.stats.rated;
-  $("t-left").textContent = v.length;
-  $("t-signals").textContent = S.stats.signals || 0;
   if (!cur) { stop(); return; }
-
-  $("cover").src = big(cur.cover);
-  $("pred").textContent = Number(score(cur)).toFixed(1);
-  $("pos").textContent = "Pick № " + String(S.stats.liked + S.stats.passed + S.stats.rated + 1).padStart(3, "0");
-  $("src").textContent = SRC[cur.source] || cur.source;
-  $("new").hidden = !cur.new_artist;
-  $("unsure").hidden = !(cur.sd > 0.38);
+  $("cover").src = (cur.cover || "").replace("250x250", "800x800");
+  $("pred").textContent = Number(cur.pred_model).toFixed(1);
   $("title").textContent = cur.song;
+  // long words and long titles get a smaller size instead of breaking mid-word
+  const longest = Math.max(...String(cur.song).split(/\s+/).map(w => w.length));
+  const fit = Math.min(1, 11 / longest, cur.song.length > 44 ? 0.62 : cur.song.length > 28 ? 0.8 : 1);
+  $("title").style.fontSize = fit < 1 ? `calc(${fit.toFixed(2)} * clamp(40px, 6.4vw, 104px))` : "";
   $("artist").textContent = cur.artist;
   $("from").textContent = [cur.album, cur.year].filter(Boolean).join(" · ");
-  $("why").textContent = why(cur);
-  $("ext").href = cur.link || "#";
   document.title = cur.song + " — The Crate";
-
   if (animate) {
-    for (const el of [$("sleeve"), $("notes")]) { el.classList.remove("in"); void el.offsetWidth; }
     $("sleeve").className = "sleeve in";
-    const notes = $("notes"), clone = notes.cloneNode(false);  // restart the staggered reveal
-    notes.style.animation = "none"; [...notes.children].forEach(c => { c.style.animation = "none"; void c.offsetWidth; c.style.animation = ""; });
+    [...$("notes").children].forEach(c => { c.style.animation = "none"; void c.offsetWidth; c.style.animation = ""; });
   }
-  load(cur);
-
-  const row = $("row"); row.replaceChildren();
-  v.slice(1, 25).forEach(x => {
-    const b = document.createElement("button");
-    const img = new Image(); img.src = x.cover || ""; img.alt = ""; img.loading = "lazy";
-    const t = document.createElement("b"); t.textContent = x.song;
-    const a = document.createElement("em"); a.textContent = x.artist;
-    b.append(img, t, a);
-    b.title = x.song + " — " + x.artist;
-    b.onclick = () => { S.items = [x, ...S.items.filter(y => y !== x)]; render(true); scrollTo({ top: 0, behavior: "smooth" }); };
-    row.append(b);
-  });
-}
-
-function load(cur) {
   stop();
   S.heard = 0;
   audio.src = "/api/preview/" + cur.dz_track;
   if (S.auto) audio.play().catch(() => {});
 }
-function stop() { audio.pause(); setPlaying(false); $("fill").style.width = "0"; $("time").textContent = "0:00 / 0:30"; }
+
+function stop() { audio.pause(); setPlaying(false); $("fill").style.width = "0"; }
 function setPlaying(on) {
   $("sleeve").classList.toggle("playing", on);
-  $("play-icon").firstElementChild.setAttribute("d", on ? PAUSE : PLAY);
+  $("play-icon").setAttribute("d", on ? PAUSE : PLAY);
   $("play").setAttribute("aria-label", on ? "Pause preview" : "Play preview");
 }
 function toggle() {
@@ -455,80 +204,55 @@ function toggle() {
 audio.onplay = () => setPlaying(true);
 audio.onpause = audio.onended = () => setPlaying(false);
 audio.ontimeupdate = () => {
-  const d = audio.duration || 30, t = audio.currentTime;
+  const t = audio.currentTime;
   S.heard = Math.max(S.heard, t);
-  $("fill").style.width = (100 * t / d) + "%";
+  $("fill").style.width = (100 * t / (audio.duration || 30)) + "%";
   $("bar").setAttribute("aria-valuenow", Math.round(t));
-  $("time").textContent = "0:" + String(Math.floor(t)).padStart(2, "0") + " / 0:" + String(Math.round(d)).padStart(2, "0");
 };
 $("bar").onclick = e => { if (audio.duration) audio.currentTime = audio.duration * e.offsetX / $("bar").clientWidth; };
 $("play").onclick = toggle;
+$("sleeve").onclick = toggle;
 
-async function verdict(signal, value) {
-  if (S.teaching) return signal === "rating" ? teachAnswer(signal, value) : null;
-  const cur = view()[0];
+async function rate(value) {
+  const cur = queue()[0];
   if (!cur || S.busy) return;
   S.busy = true;
-  const good = signal === "thumb" ? value > 0 : value >= 7;
-  $("sleeve").classList.add(good ? "out-right" : "out-left");
+  $("sleeve").classList.add(value >= 7 ? "out-right" : "out-left");
   const sent = fetch("/api/feedback", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ dz_track: cur.dz_track, signal, value, listened: S.heard }),
+    body: JSON.stringify({ dz_track: cur.dz_track, signal: "rating", value, listened: S.heard }),
   });
   await new Promise(r => setTimeout(r, 300));
   const res = await sent.catch(() => null);
-  if (!res || !res.ok) { $("sleeve").className = "sleeve"; S.busy = false; alert("Could not save that verdict — is the server still running?"); return; }
+  if (!res || !res.ok) { $("sleeve").className = "sleeve"; S.busy = false; alert("Couldn't save that rating. Is the server still running?"); return; }
   S.items = S.items.filter(x => x !== cur);
-  if (signal === "rating") S.stats.rated++; else if (value > 0) S.stats.liked++; else S.stats.passed++;
-  // the server has already refitted the taste model on this verdict: pull the re-ranked queue
+  // the server has already refitted both taste models on this rating: pull the re-ranked queue
   const d = await fetch("/api/queue").then(r => r.json()).catch(() => null);
-  if (d) { S.stats = d.stats; S.items = order(d.items); }
+  if (d) S.items = d.items;
   S.busy = false;
   render(true);
 }
-function order(items) {  // keep skipped picks at the back across re-ranks
-  return [...items.filter(x => !S.skipped.has(x.dz_track)), ...items.filter(x => S.skipped.has(x.dz_track))];
-}
 function skip() {
-  if (S.teaching) { const t = S.teach.shift(); if (t) S.tskipped.add(t.item); if (S.teach.length < 3) loadTeach().then(() => render(true)); else render(true); return; }
-  const cur = view()[0];
+  const cur = queue()[0];
   if (!cur) return;
   S.skipped.add(cur.dz_track);
-  S.items = order(S.items);
   render(true);
 }
 
-$("yes").onclick = () => verdict("thumb", 1);
-$("nope").onclick = () => verdict("thumb", -1);
-$("skip").onclick = skip;
-$("tskip").onclick = skip;
-$("unheard").onclick = () => teachAnswer("unheard", 0);
-$("mode").onclick = () => setMode(!S.teaching);
 for (let n = 1; n <= 10; n++) {
   const li = document.createElement("li"), b = document.createElement("button");
-  b.textContent = n; b.setAttribute("aria-label", "Rate " + n + " out of 10"); b.onclick = () => verdict("rating", n);
+  b.textContent = n; b.setAttribute("aria-label", "Rate " + n + " out of 10"); b.onclick = () => rate(n);
   li.append(b); $("rate").append(li);
 }
-$("filters").onclick = e => {
-  const b = e.target.closest("button"); if (!b) return;
-  if (b.id === "new-only") { S.newOnly = !S.newOnly; b.setAttribute("aria-pressed", S.newOnly); }
-  else if (b.id === "claude-mode") { S.claude = !S.claude; b.setAttribute("aria-pressed", S.claude); }
-  else { S.filter = b.dataset.f; document.querySelectorAll("#filters [data-f]").forEach(x => x.setAttribute("aria-pressed", x === b)); }
-  render(true);
-};
-$("dig").oninput = e => { S.dig = Number(e.target.value); $("dig-label").textContent = DIG[S.dig][0]; render(true); };
+$("skip").onclick = skip;
 addEventListener("keydown", e => {
-  if (e.target.tagName === "INPUT") return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === " ") { e.preventDefault(); toggle(); }
-  else if (e.key === "ArrowRight") verdict("thumb", 1);
-  else if (e.key === "ArrowLeft") verdict("thumb", -1);
+  if (e.key === " " || (e.key === "Enter" && e.target === $("sleeve"))) { e.preventDefault(); toggle(); }
   else if (e.key.toLowerCase() === "s") skip();
-  else if (e.key.toLowerCase() === "h" && S.teaching) teachAnswer("unheard", 0);
-  else if (/^[0-9]$/.test(e.key)) verdict("rating", e.key === "0" ? 10 : Number(e.key));
+  else if (/^[0-9]$/.test(e.key)) rate(e.key === "0" ? 10 : Number(e.key));
 });
 
-fetch("/api/queue").then(r => r.json()).then(d => { S.items = d.items; S.stats = d.stats; render(false); });
+fetch("/api/queue").then(r => r.json()).then(d => { S.items = d.items; render(false); });
 </script>
 </body>
 </html>
