@@ -33,7 +33,7 @@ INSTRUCT = (
 @app.function(image=image, gpu=["H100", "A100-80GB"], volumes={"/cache": vol}, timeout=3 * 3600)
 def finetune(blob: bytes, texts: list[str], genres: list[str], extra: dict, tag: str,
              model_name: str = "Qwen/Qwen3-Embedding-8B", steps: int = 6000, items_per_step: int = 48,
-             ratings_per_item: int = 128, lr: float = 1e-4, seed: int = 0) -> dict:
+             ratings_per_item: int = 128, lr: float = 1e-4, seed: int = 0, encode_all: bool = False) -> dict:
     import math
     import os
     import time
@@ -142,9 +142,11 @@ def finetune(blob: bytes, texts: list[str], genres: list[str], extra: dict, tag:
             print(row, flush=True)
 
     os.makedirs("/cache/out", exist_ok=True)
-    all_items = list(range(n_items))
-    np.save(f"/cache/out/ft_{tag}_plain.npy", vectors([text(i, False) for i in all_items]))
-    np.save(f"/cache/out/ft_{tag}_genre.npy", vectors([text(i, True) for i in all_items]))
+    # an evaluation run only needs vectors for the held-out albums; a production run encodes the catalogue
+    which = list(range(n_items)) if encode_all else [int(i) for i in cold]
+    np.save(f"/cache/out/ft_{tag}_items.npy", np.array(which, dtype=np.int64))
+    np.save(f"/cache/out/ft_{tag}_plain.npy", vectors([text(i, False) for i in which]))
+    np.save(f"/cache/out/ft_{tag}_genre.npy", vectors([text(i, True) for i in which]))
     for name, tx in extra.items():
         np.save(f"/cache/out/ft_{tag}_{name}.npy", vectors([INSTRUCT + t for t in tx]))
     model.save_pretrained(f"/cache/out/ft_{tag}_lora")
@@ -154,7 +156,8 @@ def finetune(blob: bytes, texts: list[str], genres: list[str], extra: dict, tag:
 
 
 @app.local_entrypoint()
-def main(tag: str = "eval", holdout: str = "", steps: int = 6000, hybrid: str = "", model_name: str = "Qwen/Qwen3-Embedding-8B"):
+def main(tag: str = "eval", holdout: str = "", steps: int = 6000, hybrid: str = "", model_name: str = "Qwen/Qwen3-Embedding-8B",
+         encode_all: bool = False):
     import numpy as np
     import pandas as pd
     import torch
@@ -174,10 +177,9 @@ def main(tag: str = "eval", holdout: str = "", steps: int = 6000, hybrid: str = 
     cold = pd.read_parquet(holdout)["item"].to_numpy() if holdout else np.array([], dtype=np.int64)
     buf = io.BytesIO()
     np.savez(buf, user=R.user.to_numpy(np.int64), item=R["item"].to_numpy(np.int64), z=R.z.to_numpy(np.float32), users=users, cold=cold)
-    extra = {
-        "rated": json.loads((ROOT / "data/cache/llm_eval/texts.json").read_text()),
-        "cand": json.loads((ROOT / "data/cache/cand/texts.json").read_text()),
-    }
-    res = finetune.remote(buf.getvalue(), texts, A.genres.fillna("").tolist(), extra, tag, model_name, steps)
+    extra = {"rated": json.loads((ROOT / "data/cache/llm_eval/texts.json").read_text())}
+    if encode_all:
+        extra["cand"] = json.loads((ROOT / "data/cache/cand/texts.json").read_text())
+    res = finetune.remote(buf.getvalue(), texts, A.genres.fillna("").tolist(), extra, tag, model_name, steps, encode_all=encode_all)
     Path(ROOT / f"data/cache/finetune_{tag}.json").write_text(json.dumps(res, indent=1))
     print(json.dumps(res["log"][-1]), "| minutes:", res["minutes"])
