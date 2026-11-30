@@ -172,6 +172,28 @@ if listen.available() and args.songs:
     new = pd.concat([new, songs], ignore_index=True)
     print(f"songs from the listening space: {(songs.found != 'no').sum()} playable of {len(songs)}")
 
+# ---- which song from a recommended album? The one the listening model scores highest for this listener,
+# when it knows the album's tracks; the most-played track otherwise.
+TR = ROOT / "data/processed/album_tracks.parquet"
+if lm is not None and TR.exists():
+    at = pd.read_parquet(TR)
+    known = new.dropna(subset=["dz_album"])
+    artist_of = {int(a): str(n) for a, n in zip(known.dz_album, known.artist)}
+    at = at[at.dz_album.isin(artist_of)]
+    at["key"] = [sp.exact_track(artist_of[int(a)], t) for a, t in zip(at.dz_album, at.title)]
+    at = at.dropna(subset=["key"])
+    at["row"] = at.key.map(sp.track_row)
+    at["score"] = shrink(lm.predict(at.row.to_numpy(dtype=np.int64)), sp.n_users[at.row.to_numpy(dtype=np.int64)], lm.b, k=sp.shrink_k)
+    best = at.sort_values("score", ascending=False).drop_duplicates("dz_album").set_index("dz_album")
+    pick = new.source.isin(["catalogue", "fresh"]) & new.dz_album.isin(best.index) & (new.found != "no")
+    b = best.loc[new.dz_album[pick]]
+    changed = int((b.dz_track.to_numpy() != new.dz_track[pick].to_numpy()).sum())
+    new.loc[pick, "song"] = b.title.to_numpy()
+    new.loc[pick, "dz_track"] = b.dz_track.to_numpy()
+    new.loc[pick, "link"] = ["https://www.deezer.com/track/%d" % t for t in b.dz_track]
+    new.loc[pick, "lb_track"] = [str(int(k)) for k in b.key]
+    print(f"song chosen by the listening model for {int(pick.sum())} albums ({changed} differ from the most-played track)")
+
 q = ROOT / "data/processed/recs_resolved.csv"
 old = pd.read_csv(q, dtype={"lb_track": str, "lb_album": str}) if q.exists() else pd.DataFrame()
 old = old[~old.get("source", pd.Series(dtype=str)).isin(["catalogue", "fresh", "listen"])] if len(old) else old

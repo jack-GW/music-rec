@@ -5,7 +5,10 @@ pointing at the right row when the model is retrained on a newer dump.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+import unicodedata
 
 import numpy as np
 import pandas as pd
@@ -16,6 +19,15 @@ from .match import Index, strip_edition
 from .recommender import TasteModel
 
 DIR = ROOT / "data" / "models" / "lb"
+
+
+def lb_key(artist: str, title: str) -> int:
+    """The data pipeline's item key, recomputed locally: low 64 bits of md5 over the normalised
+    (artist, title). Must match scripts/modal_listenbrainz.py's item_key exactly."""
+    def n(x: str) -> str:
+        x = unicodedata.normalize("NFC", x).translate(str.maketrans("’‘“”", "\'\'\"\""))
+        return re.sub(r"\s+", " ", x).strip().lower()
+    return int.from_bytes(hashlib.md5((n(artist) + chr(31) + n(title)).encode()).digest()[8:], "little")
 
 
 def available() -> bool:
@@ -39,7 +51,7 @@ class Space:
         self.album_row = {int(k): int(r) for k, r in zip(self.albums.album_key.to_numpy(np.uint64), self.albums.row)}
         self.track_row = {int(k): int(r) for k, r in zip(self.tracks.track_key.to_numpy(np.uint64), self.tracks.row)}
         self.n_users = np.concatenate([self.albums.n_users.to_numpy(), self.tracks.n_users.to_numpy()])
-        self._ia = self._it = self._exact = None
+        self._ia = self._it = None
 
     # -- name matching (fuzzy indexes are slow to build, so only on demand: importers and queue builders)
     def find_album(self, artist: str, title: str, alt: str | None = None):
@@ -53,11 +65,19 @@ class Space:
         return self._it.find(artist, strip_edition(title.split(" / ")[0]), alt)
 
     def exact_track(self, artist: str, title: str):
-        """Cheap exact lookup on normalised names, for the app."""
-        if self._exact is None:
-            self._exact = {(norm(a), norm(strip_edition(t))): k for a, t, k in
-                           zip(self.tracks.artist_name, self.tracks.track_name, (int(k) for k in self.tracks.track_key.to_numpy(np.uint64)))}
-        return self._exact.get((norm(artist), norm(strip_edition(title))))
+        """Instant lookup by recomputing the key, for the app (no index to build)."""
+        for t in dict.fromkeys([title, strip_edition(title)]):
+            k = lb_key(artist, t)
+            if k in self.track_row:
+                return k
+        return None
+
+    def exact_album(self, artist: str, title: str):
+        for t in dict.fromkeys([title, strip_edition(title)]):
+            k = lb_key(artist, t)
+            if k in self.album_row:
+                return k
+        return None
 
     def name(self, row: int) -> str:
         if row < self.n_albums:

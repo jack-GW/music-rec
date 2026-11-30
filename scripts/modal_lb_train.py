@@ -33,8 +33,8 @@ def train(tag: str, d: int = 128, epochs: int = 6, min_album_users: int = 5, min
 
     t0 = time.time()
     out = f"/vol/{tag}/out"
-    albums = pd.read_parquet(f"{out}/albums.parquet", columns=["album_id", "artist_name", "release_name", "release_mbid", "n_users", "n_plays", "last_year"])
-    tracks = pd.read_parquet(f"{out}/tracks.parquet", columns=["track_id", "artist_name", "track_name", "recording_mbid", "n_users", "n_plays", "last_year"])
+    albums = pd.read_parquet(f"{out}/albums.parquet", columns=["album_id", "album_key", "artist_name", "release_name", "release_mbid", "n_users", "n_plays", "last_year"])
+    tracks = pd.read_parquet(f"{out}/tracks.parquet", columns=["track_id", "track_key", "artist_name", "track_name", "recording_mbid", "n_users", "n_plays", "last_year"])
     albums = albums[albums.n_users >= min_album_users].reset_index(drop=True)
     tracks = tracks[tracks.n_users >= min_track_users].reset_index(drop=True)
     na, nt = len(albums), len(tracks)

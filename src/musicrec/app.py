@@ -48,6 +48,7 @@ def rec():
     return _rec
 
 
+BLEND = (0.75, 0.25)  # album space vs listening space, where a pick is known to both
 _lrec = None
 
 
@@ -131,7 +132,8 @@ def queue() -> list[dict]:
             is_song = np.array([sp.track_row.get(key(t)) is not None for t in df["lb_track"]])
             # where both spaces know the pick, average them; the album space still carries more evidence per album
             both_spaces = df["pred_model"].notna() & df["pred_listen"].notna()
-            df["pred_model"] = np.where(both_spaces, 0.5 * df["pred_model"] + 0.5 * df["pred_listen"], df["pred_model"].fillna(df["pred_listen"]))
+            wa, wl = BLEND  # fitted by cross-validation on held-out ratings; see README
+            df["pred_model"] = np.where(both_spaces, wa * df["pred_model"] + wl * df["pred_listen"], df["pred_model"].fillna(df["pred_listen"]))
             df.loc[known, "sd"] = df.loc[known, "sd"].fillna(pd.Series(lm.uncertainty(rr), index=df.index[known]))
             why_l = pd.Series(None, index=df.index, dtype=object)
             song_rows = df.index[known & is_song]
