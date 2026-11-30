@@ -190,6 +190,21 @@
   .is-empty .stage, .is-empty .crate { display: none; }
   .is-empty .empty { display: block; }
 
+  /* teach mode: same stage, no audio, questions chosen by the model */
+  .mode { font: 500 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; cursor: pointer; margin-left: auto; align-self: center;
+    background: var(--blue); color: var(--paper); border: 2px solid var(--ink); padding: 11px 14px; box-shadow: 4px 4px 0 var(--ink); transition: transform .12s, box-shadow .12s; }
+  .mode:hover { transform: translate(-2px, -2px); box-shadow: 6px 6px 0 var(--ink); }
+  .mode[aria-pressed="true"] { background: var(--hot); color: var(--ink); }
+  .teach { display: none; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+  .teach button { font: 400 18px/1 var(--display); letter-spacing: .03em; text-transform: uppercase; background: transparent; color: var(--ink);
+    border: 2px solid var(--ink); padding: 9px 16px 8px; cursor: pointer; display: flex; align-items: baseline; gap: 8px; transition: transform .12s, box-shadow .12s; }
+  .teach button:hover { transform: translate(-2px, -2px); box-shadow: 5px 5px 0 var(--ink); }
+  .teach kbd { font: 500 10px/1 var(--mono); border: 1.5px solid currentColor; padding: 3px 5px; }
+  body.teaching .teach { display: flex; }
+  body.teaching .verdict, body.teaching #filters { display: none; }
+  body.teaching .sticker { background: var(--blue); color: var(--paper); }
+  body.teaching .cover { box-shadow: 12px 12px 0 var(--hot), 12px 12px 0 2px var(--ink); }
+
   /* graded rating is the primary control; thumbs are the shortcut */
   .rate { margin-top: 0; display: block; }
   .rate-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 9px; flex-wrap: wrap; }
@@ -217,6 +232,7 @@
 <body>
 <header>
   <div class="mark">The Crate<small>MUSIC-REC · PICKED FOR YOUR EARS</small></div>
+  <button id="mode" class="mode" aria-pressed="false" title="Rate well-known albums the model is least sure about. No listening needed.">Teach mode</button>
   <div class="tally">
     <div class="hot"><b id="t-liked">0</b>kept</div>
     <div><b id="t-passed">0</b>passed</div>
@@ -246,7 +262,7 @@
   <section class="sleeve" id="sleeve" aria-hidden="true">
     <div class="disc"></div>
     <img class="cover" id="cover" alt="">
-    <div class="sticker"><div><b id="pred"></b><br><span>predicted</span></div></div>
+    <div class="sticker"><div><b id="pred"></b><br><span id="pred-label">predicted</span></div></div>
   </section>
 
   <section class="notes" id="notes">
@@ -271,6 +287,10 @@
       <button class="nope" id="nope"><kbd>←</kbd>Nope</button>
       <button class="yes" id="yes">Yes<kbd>→</kbd></button>
     </div>
+    <div class="teach">
+      <button id="unheard"><kbd>H</kbd>Haven't heard it</button>
+      <button id="tskip"><kbd>S</kbd>Not sure, skip</button>
+    </div>
     <div class="keys">
       <span><kbd>space</kbd> play</span><span><kbd>1</kbd>–<kbd>0</kbd> rate</span>
       <button id="skip"><kbd>S</kbd> skip for now</button>
@@ -292,7 +312,8 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const S = { items: [], stats: { liked: 0, passed: 0, rated: 0 }, filter: "all", newOnly: false, dig: 0, claude: false, heard: 0, auto: false, busy: false, skipped: new Set() };
+const S = { items: [], stats: { liked: 0, passed: 0, rated: 0 }, filter: "all", newOnly: false, dig: 0, claude: false, heard: 0, auto: false, busy: false, skipped: new Set(),
+            teaching: false, teach: [], tskipped: new Set() };
 const audio = $("audio");
 const SRC = { songs: "Song pick", deepcuts: "Deep cut", gaps: "Gap in your listening", catalogue: "Model pick", fresh: "New release" };
 const big = u => (u || "").replace("250x250", "800x800");
@@ -311,7 +332,64 @@ function view() {
   return [...v.filter(x => !S.skipped.has(x.dz_track)).sort((a, b) => rank(b) - rank(a)), ...back];
 }
 
+async function loadTeach() {
+  const d = await fetch("/api/calibrate?n=13").then(r => r.json());
+  S.stats = d.stats;
+  S.teach = d.items.filter(x => !S.tskipped.has(x.item));
+}
+function renderTeach(animate) {
+  const cur = S.teach[0];
+  document.body.classList.toggle("is-empty", !cur);
+  $("t-liked").textContent = S.stats.liked; $("t-passed").textContent = S.stats.passed; $("t-rated").textContent = S.stats.rated;
+  $("t-left").textContent = S.items.length; $("t-signals").textContent = S.stats.signals || 0;
+  if (!cur) return;
+  $("cover").src = cur.cover;
+  $("pred").textContent = "?"; $("pred-label").textContent = "your call";  // the model's guess stays hidden so it cannot anchor you
+  $("pos").textContent = "Teach mode"; $("src").textContent = "The model is unsure here"; $("new").hidden = true;
+  $("title").textContent = cur.song; $("artist").textContent = cur.artist;
+  $("from").textContent = [cur.album, cur.year].filter(Boolean).join(" · ");
+  $("ext").href = cur.link;
+  $("why").textContent = "Rate the song if you know it; play the preview if you need a reminder. A quick honest number is what teaches the model.";
+  load(cur);
+  document.title = "Teach mode — The Crate";
+  if (animate) { $("sleeve").className = "sleeve in"; }
+  const row = $("row"); row.replaceChildren();
+  S.teach.slice(1).forEach(x => {
+    const b = document.createElement("button");
+    const img = new Image(); img.src = x.cover; img.alt = ""; img.loading = "lazy";
+    const t = document.createElement("b"); t.textContent = x.song;
+    const a = document.createElement("em"); a.textContent = x.artist;
+    b.append(img, t, a);
+    b.onclick = () => { S.teach = [x, ...S.teach.filter(y => y !== x)]; render(true); };
+    row.append(b);
+  });
+}
+async function teachAnswer(signal, value) {
+  const cur = S.teach[0];
+  if (!cur || S.busy) return;
+  S.busy = true;
+  $("sleeve").classList.add(signal === "rating" && value >= 7 ? "out-right" : "out-left");
+  const res = await fetch("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dz_track: cur.dz_track, signal, value, listened: S.heard }) }).catch(() => null);
+  if (!res || !res.ok) { $("sleeve").className = "sleeve"; S.busy = false; alert("Could not save that answer — is the server still running?"); return; }
+  await loadTeach();  // the model has refitted: the next questions are chosen with this answer taken into account
+  S.busy = false;
+  render(true);
+}
+async function setMode(teaching) {
+  S.teaching = teaching;
+  document.body.classList.toggle("teaching", teaching);
+  $("mode").setAttribute("aria-pressed", teaching);
+  $("mode").textContent = teaching ? "Back to listening" : "Teach mode";
+  $("pred-label").textContent = "predicted";
+  stop(); S.auto = false;
+  if (teaching) await loadTeach();
+  else { const d = await fetch("/api/queue").then(r => r.json()); S.items = d.items; S.stats = d.stats; }
+  render(true);
+}
+
 function render(animate) {
+  if (S.teaching) return renderTeach(animate);
   const v = view(), cur = v[0];
   document.body.classList.toggle("is-empty", !cur);
   $("t-liked").textContent = S.stats.liked;
@@ -382,6 +460,7 @@ $("bar").onclick = e => { if (audio.duration) audio.currentTime = audio.duration
 $("play").onclick = toggle;
 
 async function verdict(signal, value) {
+  if (S.teaching) return signal === "rating" ? teachAnswer(signal, value) : null;
   const cur = view()[0];
   if (!cur || S.busy) return;
   S.busy = true;
@@ -406,6 +485,7 @@ function order(items) {  // keep skipped picks at the back across re-ranks
   return [...items.filter(x => !S.skipped.has(x.dz_track)), ...items.filter(x => S.skipped.has(x.dz_track))];
 }
 function skip() {
+  if (S.teaching) { const t = S.teach.shift(); if (t) S.tskipped.add(t.item); if (S.teach.length < 3) loadTeach().then(() => render(true)); else render(true); return; }
   const cur = view()[0];
   if (!cur) return;
   S.skipped.add(cur.dz_track);
@@ -416,6 +496,9 @@ function skip() {
 $("yes").onclick = () => verdict("thumb", 1);
 $("nope").onclick = () => verdict("thumb", -1);
 $("skip").onclick = skip;
+$("tskip").onclick = skip;
+$("unheard").onclick = () => teachAnswer("unheard", 0);
+$("mode").onclick = () => setMode(!S.teaching);
 for (let n = 1; n <= 10; n++) {
   const li = document.createElement("li"), b = document.createElement("button");
   b.textContent = n; b.setAttribute("aria-label", "Rate " + n + " out of 10"); b.onclick = () => verdict("rating", n);
@@ -436,6 +519,7 @@ addEventListener("keydown", e => {
   else if (e.key === "ArrowRight") verdict("thumb", 1);
   else if (e.key === "ArrowLeft") verdict("thumb", -1);
   else if (e.key.toLowerCase() === "s") skip();
+  else if (e.key.toLowerCase() === "h" && S.teaching) teachAnswer("unheard", 0);
   else if (/^[0-9]$/.test(e.key)) verdict("rating", e.key === "0" ? 10 : Number(e.key));
 });
 

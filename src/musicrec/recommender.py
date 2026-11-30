@@ -57,9 +57,16 @@ class Recommender:
     def fit(self) -> "Recommender":
         items, y, w = self.labels()
         self.n_signals = len(items)
+        d = self.V.shape[1]
+        self.x_mean, self.A_inv = np.zeros(d), np.eye(d)
         if len(items) >= 20:
             m = RidgeCV(alphas=np.logspace(-1, 4, 21)).fit(self.V[items], y, sample_weight=w)
             self.w, self.b = m.coef_.astype(np.float32), float(m.intercept_)
+            # posterior precision of the taste vector: what the ratings so far pin down, and what they do not
+            X = self.V[items].astype(np.float64)
+            self.x_mean = np.average(X, axis=0, weights=w)
+            Xc = (X - self.x_mean) * np.sqrt(w)[:, None]
+            self.A_inv = np.linalg.inv(Xc.T @ Xc + m.alpha_ * np.eye(d))
         self.rated = set(items.tolist())
         fav = y >= 8
         self.fav_items, self.fav_y = items[fav], y[fav]
@@ -75,6 +82,24 @@ class Recommender:
         sims = q @ f.T
         top = np.argsort(-sims, axis=1)[:, :k]
         return [[int(self.fav_items[j]) for j in row] for row in top]
+
+    def most_informative(self, items, k: int = 12) -> list[int]:
+        """The k albums whose ratings would teach the model most, chosen one at a time: each pick
+        is the album the model is currently least certain about, assuming the earlier picks get answered."""
+        items = np.asarray(items, dtype=np.int64)
+        X = self.V[items].astype(np.float64) - self.x_mean
+        # uncertainty only matters where it could change a recommendation: weight it by how plausible
+        # it is that the listener likes the album, so the questions are about contenders, not sure misses
+        relevance = 1 / (1 + np.exp(-(self.predict(items) - 6.8) / 0.5))
+        A_inv, chosen = self.A_inv.copy(), []
+        for _ in range(min(k, len(items))):
+            var = np.einsum("ij,jk,ik->i", X, A_inv, X) * relevance
+            var[chosen] = -1
+            j = int(var.argmax())
+            chosen.append(j)
+            Ax = A_inv @ X[j]
+            A_inv -= np.outer(Ax, Ax) / (1 + X[j] @ Ax)
+        return items[chosen].tolist()
 
     def predict(self, items=None) -> np.ndarray:
         V = self.V if items is None else self.V[np.asarray(items, dtype=np.int64)]

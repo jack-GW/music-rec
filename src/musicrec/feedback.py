@@ -71,6 +71,8 @@ def labels(user: str) -> dict[str, tuple[float, float]]:
     implicit: dict[str, Event] = {}
     plays: dict[str, list[float]] = {}
     for e in read(user):
+        if e.signal not in WEIGHT:  # e.g. "unheard": useful to know, but says nothing about taste
+            continue
         if e.signal == "play":
             plays.setdefault(e.item, []).append(e.target())
             continue
