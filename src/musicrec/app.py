@@ -48,7 +48,7 @@ def rec():
     return _rec
 
 
-BLEND = (0.75, 0.25)  # album space vs listening space, where a pick is known to both
+BLEND = (0.8, 0.2)  # ratings space vs listening space, where a pick is known to both
 _lrec = None
 
 

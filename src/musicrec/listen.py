@@ -94,6 +94,9 @@ class Space:
         self._keys = {k: (np.load(DIR / f"{k}_keys.npy", mmap_mode="r"), np.load(DIR / f"{k}_rows.npy", mmap_mode="r")) for k in ("album", "track")}
         # how much evidence an item needs before its vector is trusted, scaled to the size of the training data
         self.min_users, self.shrink_k = meta.get("min_users", 20), meta.get("shrink_k", 5.0)
+        # Measured on held-out ratings, this space ranks about half as reliably as its fitted spread implies once it is
+        # asked about music unlike anything the listener has rated, so its predictions are pulled in by this factor.
+        self.reliability = meta.get("reliability", 0.6)
         self._names: dict[str, pa.Table] = {}
 
     def _row(self, kind: str, key: int | None) -> int | None:
@@ -154,6 +157,11 @@ class ListenModel(TasteModel):
     def __init__(self, user: str = "default", space: Space | None = None):
         self.space = space or Space()
         super().__init__(self.space.V, user)
+
+    def fit(self) -> "ListenModel":
+        super().fit()
+        self.cal = min(self.cal, self.space.reliability)
+        return self
 
     def resolve(self, key: str, links: dict) -> int | None:
         link = links.get(key)

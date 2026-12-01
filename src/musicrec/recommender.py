@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import RidgeCV
+from sklearn.linear_model import Ridge, RidgeCV
+from sklearn.cluster import KMeans
+from sklearn.model_selection import GroupKFold
 
 from . import feedback
 from .load import ROOT
@@ -77,7 +79,7 @@ class TasteModel:
         items, y, w = self.labels()
         self.n_signals = len(items)
         d = self.V.shape[1]
-        self.x_mean, self.A_inv, self.noise = np.zeros(d), np.eye(d), 1.5
+        self.x_mean, self.A_inv, self.noise, self.centre, self.cal = np.zeros(d), np.eye(d), 1.5, 6.5, 1.0
         if len(items) >= 20:
             m = RidgeCV(alphas=np.logspace(-1, 4, 21)).fit(self.V[items], y, sample_weight=w)
             self.w, self.b = m.coef_.astype(np.float32), float(m.intercept_)
@@ -88,6 +90,17 @@ class TasteModel:
             self.A_inv = np.linalg.inv(Xc.T @ Xc + m.alpha_ * np.eye(d))
             resid = y - m.predict(self.V[items])
             self.noise = float(np.sqrt(np.average(resid**2, weights=w)))
+            # Calibration: a model fitted on a few hundred ratings over-reaches on unfamiliar music. Hold out whole
+            # clusters of similar items (a stand-in for "artists never rated"), measure how much of a predicted
+            # deviation from the listener's average actually materialises there, and scale predictions by it.
+            self.centre = float(np.average(y, weights=w))
+            if len(items) >= 100 and abs(len(items) - getattr(self, "_cal_n", -99)) >= 10:
+                groups = KMeans(n_clusters=max(20, len(items) // 5), n_init=1, max_iter=25, random_state=0).fit_predict(X)
+                oof = np.zeros(len(y))
+                for tr, te in GroupKFold(5).split(X, y, groups):
+                    oof[te] = Ridge(alpha=m.alpha_).fit(X[tr], y[tr], sample_weight=w[tr]).predict(X[te])
+                self.cal = float(np.clip(np.cov(oof, y)[0, 1] / max(np.var(oof), 1e-6), 0.3, 1.0))
+                self._cal_n = len(items)
         self.rated = set(items.tolist())
         fav = y >= 8
         self.fav_items, self.fav_y = items[fav], y[fav]
@@ -129,9 +142,12 @@ class TasteModel:
         return items[chosen].tolist()
 
     def predict(self, items=None) -> np.ndarray:
-        if items is None:  # every item; a memory-mapped space computes this in chunks
-            return self.V.scores(self.w, self.b) if hasattr(self.V, "scores") else self.V @ self.w + self.b
-        return self.V[np.asarray(items, dtype=np.int64)] @ self.w + self.b
+        """Calibrated predicted ratings, for the given rows or for every item."""
+        if items is None:  # a memory-mapped space computes this in chunks
+            raw = self.V.scores(self.w, self.b) if hasattr(self.V, "scores") else self.V @ self.w + self.b
+        else:
+            raw = self.V[np.asarray(items, dtype=np.int64)] @ self.w + self.b
+        return self.centre + self.cal * (raw - self.centre)
 
 
 class Recommender(TasteModel):
