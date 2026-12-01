@@ -1,8 +1,8 @@
 """Train the listening-behaviour model on the full ListenBrainz tables, on a Modal GPU.
 
 Reads <tag>/out/{albums,tracks,user_albums,user_tracks}.parquet from the "music-rec-lb" volume
-(written by scripts/modal_listenbrainz.py) and writes <tag>/model/: items.npy (float16, one row per
-item, d columns + bias), albums.parquet and tracks.parquet (row, ids, names, n_users).
+(written by scripts/modal_listenbrainz.py) and writes <tag>/model/: items.npy (float16, one row per item,
+d columns + bias), mu/sd/n_users.npy, sorted key -> row tables, albums.arrow and tracks.arrow (names), meta.json.
 
 Usage: modal run scripts/modal_lb_train.py --tag full-2789 [--d 128] [--epochs 6] [--min-track-users 10]
 """
@@ -21,7 +21,7 @@ vol = modal.Volume.from_name("music-rec-lb")
 
 
 @app.function(image=image, gpu=["A100-80GB", "H100"], memory=120_000, cpu=8, volumes={"/vol": vol}, timeout=4 * 3600)
-def train(tag: str, d: int = 128, epochs: int = 6, min_album_users: int = 5, min_track_users: int = 10, batch: int = 1 << 19,
+def train(tag: str, d: int = 128, epochs: int = 6, min_album_users: int = 10, min_track_users: int = 10, batch: int = 1 << 19,
           negatives: int = 16) -> dict:
     import time
 
@@ -74,23 +74,42 @@ def train(tag: str, d: int = 128, epochs: int = 6, min_album_users: int = 5, min
 
     t1 = time.time()
     model = implicit.train(u, i, plays, len(users), na + nt, [(0, na), (na, na + nt)], d=d, epochs=epochs, batch=batch,
-                           negatives=negatives, dev="cuda")
+                           negatives=negatives, dev="cuda", sparse=True)
     V = np.c_[model.items.weight.detach().cpu().numpy(), model.bias.weight.detach().cpu().numpy()].astype(np.float16)
+    del model
     import os
 
-    os.makedirs(f"/vol/{tag}/model", exist_ok=True)
-    np.save(f"/vol/{tag}/model/items.npy", V)
-    np.save(f"/vol/{tag}/model/n_users.npy", n_listeners)
-    # `row` is where an item's vector lives; a variant points at the row of the item it was merged into
-    albums.assign(row=ca, variant=ca != np.arange(na)).to_parquet(f"/vol/{tag}/model/albums.parquet", index=False)
-    tracks.assign(row=na + ct, variant=ct != np.arange(nt)).to_parquet(f"/vol/{tag}/model/tracks.parquet", index=False)
+    import pyarrow.feather as feather
+
+    m = f"/vol/{tag}/model"
+    os.makedirs(m, exist_ok=True)
+    # Everything the laptop needs, in forms it can memory-map: vectors, their mean and spread over trained rows,
+    # listeners per row, sorted key -> row tables (variants point at the row they were merged into), and names.
+    np.save(f"{m}/items.npy", V)
+    live = n_listeners > 0
+    Vf = V[live][:: max(1, live.sum() // 2_000_000)].astype(np.float32)
+    np.save(f"{m}/mu.npy", Vf.mean(0))
+    np.save(f"{m}/sd.npy", Vf.std(0) + 1e-6)
+    np.save(f"{m}/n_users.npy", n_listeners)
+    for name, keys, rows in (("album", albums.album_key.to_numpy(np.uint64), ca), ("track", tracks.track_key.to_numpy(np.uint64), na + ct)):
+        o = np.argsort(keys)
+        np.save(f"{m}/{name}_keys.npy", keys[o])
+        np.save(f"{m}/{name}_rows.npy", rows[o].astype(np.int32))
+    a_out = albums.assign(row=ca, n_users=n_listeners[:na])[ca == np.arange(na)][["row", "artist_name", "release_name", "n_users", "last_year"]]
+    t_out = tracks.assign(row=na + ct, n_users=n_listeners[na:])[ct == np.arange(nt)][["row", "artist_name", "track_name", "n_users", "last_year"]]
+    feather.write_feather(a_out.rename(columns={"release_name": "title"}).reset_index(drop=True), f"{m}/albums.arrow", compression="uncompressed")
+    feather.write_feather(t_out.rename(columns={"track_name": "title"}).reset_index(drop=True), f"{m}/tracks.arrow", compression="uncompressed")
+    meta = {"n_albums": na, "n_items": na + nt, "d": d, "listeners": int(len(users)), "pairs": int(len(u)), "min_users": 30, "shrink_k": 20.0,
+            "source": f"ListenBrainz {tag}"}
+    with open(f"{m}/meta.json", "w") as fh:
+        json.dump(meta, fh)
     vol.commit()
     return {"listeners": int(len(users)), "albums": na, "tracks": nt, "pairs": int(len(u)), "d": d, "epochs": epochs,
             "load_s": round(t1 - t0), "train_s": round(time.time() - t1)}
 
 
 @app.local_entrypoint()
-def main(tag: str, d: int = 128, epochs: int = 6, min_album_users: int = 5, min_track_users: int = 10, negatives: int = 16):
+def main(tag: str, d: int = 128, epochs: int = 6, min_album_users: int = 10, min_track_users: int = 10, negatives: int = 16):
     res = train.remote(tag, d, epochs, min_album_users, min_track_users, negatives=negatives)
     Path(__file__).resolve().parents[1].joinpath("data", "cache", f"lb_train_{tag}.json").write_text(json.dumps(res, indent=1))
     print(res)

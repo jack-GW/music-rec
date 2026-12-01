@@ -129,8 +129,9 @@ class TasteModel:
         return items[chosen].tolist()
 
     def predict(self, items=None) -> np.ndarray:
-        V = self.V if items is None else self.V[np.asarray(items, dtype=np.int64)]
-        return V @ self.w + self.b
+        if items is None:  # every item; a memory-mapped space computes this in chunks
+            return self.V.scores(self.w, self.b) if hasattr(self.V, "scores") else self.V @ self.w + self.b
+        return self.V[np.asarray(items, dtype=np.int64)] @ self.w + self.b
 
 
 class Recommender(TasteModel):

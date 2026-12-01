@@ -64,9 +64,8 @@ def judge(V: np.ndarray, merge: bool) -> dict:
 
 
 rows = []
-grid = [dict(d=64, negatives=4, merge=False, binary=False, epochs=6), dict(d=64, negatives=4, merge=True, binary=False, epochs=6),
-        dict(d=128, negatives=4, merge=True, binary=False, epochs=6), dict(d=64, negatives=16, merge=True, binary=False, epochs=6),
-        dict(d=64, negatives=4, merge=True, binary=True, epochs=6), dict(d=64, negatives=4, merge=True, binary=False, epochs=12)]
+grid = [dict(d=64, negatives=32, merge=True, binary=False, epochs=6), dict(d=64, negatives=64, merge=True, binary=False, epochs=6),
+        dict(d=128, negatives=32, merge=True, binary=False, epochs=6)]
 for cfg in grid:
     ia, it = (ca[ia0], ct[it0]) if cfg["merge"] else (ia0, it0)
     df = pd.DataFrame({"u": np.concatenate([ua.user_id.to_numpy(), ut.user_id.to_numpy()]), "i": np.concatenate([ia, na + it]),

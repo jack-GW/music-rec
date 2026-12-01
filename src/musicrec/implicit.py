@@ -16,11 +16,11 @@ import torch.nn as nn
 
 
 class ImplicitMF(nn.Module):
-    def __init__(self, n_users: int, n_items: int, d: int = 64):
+    def __init__(self, n_users: int, n_items: int, d: int = 64, sparse: bool = False):
         super().__init__()
-        self.users = nn.Embedding(n_users, d)
-        self.items = nn.Embedding(n_items, d)
-        self.bias = nn.Embedding(n_items, 1)
+        self.users = nn.Embedding(n_users, d, sparse=sparse)
+        self.items = nn.Embedding(n_items, d, sparse=sparse)
+        self.bias = nn.Embedding(n_items, 1, sparse=sparse)
         nn.init.normal_(self.users.weight, std=0.1)
         nn.init.normal_(self.items.weight, std=0.1)
         nn.init.zeros_(self.bias.weight)
@@ -31,7 +31,7 @@ class ImplicitMF(nn.Module):
 
 def train(u: np.ndarray, i: np.ndarray, plays: np.ndarray, n_users: int, n_items: int, segments: list[tuple[int, int]],
           d: int = 64, epochs: int = 6, batch: int = 1 << 18, negatives: int = 4, lr: float = 0.01, l2: float = 1e-6,
-          dev: str = "cpu", seed: int = 0, verbose: bool = True) -> ImplicitMF:
+          dev: str = "cpu", seed: int = 0, verbose: bool = True, sparse: bool = False) -> ImplicitMF:
     """u, i, plays: one row per (listener, item) pair. `segments` are the [start, end) item-id ranges
     of each item kind (albums, tracks); negatives for a pair are drawn from the pair's own segment."""
     torch.manual_seed(seed)
@@ -54,8 +54,9 @@ def train(u: np.ndarray, i: np.ndarray, plays: np.ndarray, n_users: int, n_items
     va = torch.from_numpy(val_idx).to(dev)
     steps = max(1, (n - n_val) // batch)
 
-    model = ImplicitMF(n_users, n_items, d).to(dev)
-    opt = torch.optim.Adam(model.parameters(), lr=lr)
+    # with millions of items only the rows a batch touches should be updated
+    model = ImplicitMF(n_users, n_items, d, sparse=sparse).to(dev)
+    opt = (torch.optim.SparseAdam if sparse else torch.optim.Adam)(list(model.parameters()), lr=lr)
 
     def sample_neg(pos: torch.Tensor, k: int) -> torch.Tensor:
         span = (hi[pos] - lo[pos]).unsqueeze(1)

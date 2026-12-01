@@ -121,26 +121,18 @@ def queue() -> list[dict]:
     if lm is not None and "lb_track" in df:
         sp = lm.space
         key = lambda v: int(v) if isinstance(v, str) and v else None
-        rows = [sp.track_row.get(key(t)) if sp.track_row.get(key(t)) is not None else sp.album_row.get(key(a))
-                for t, a in zip(df["lb_track"], df["lb_album"])]
+        rows = [(lambda r: r if r is not None else sp.album_row(key(a)))(sp.track_row(key(t))) for t, a in zip(df["lb_track"], df["lb_album"])]
         known = np.array([r is not None for r in rows])
         if known.any():
-            rr = np.array([r for r in rows if r is not None])
-            lb = recommender.shrink(lm.predict(rr), sp.n_users[rr], lm.b, k=sp.shrink_k).clip(1, 10)
+            rr = np.array([r for r in rows if r is not None], dtype=np.int64)
+            lb = recommender.shrink(lm.predict(rr), np.asarray(sp.n_users)[rr], lm.b, k=sp.shrink_k).clip(1, 10)
             df["pred_listen"] = np.nan
             df.loc[known, "pred_listen"] = lb
-            is_song = np.array([sp.track_row.get(key(t)) is not None for t in df["lb_track"]])
-            # where both spaces know the pick, average them; the album space still carries more evidence per album
+            # where both spaces know the pick, blend them
             both_spaces = df["pred_model"].notna() & df["pred_listen"].notna()
             wa, wl = BLEND  # fitted by cross-validation on held-out ratings; see README
             df["pred_model"] = np.where(both_spaces, wa * df["pred_model"] + wl * df["pred_listen"], df["pred_model"].fillna(df["pred_listen"]))
             df.loc[known, "sd"] = df.loc[known, "sd"].fillna(pd.Series(lm.uncertainty(rr), index=df.index[known]))
-            why_l = pd.Series(None, index=df.index, dtype=object)
-            song_rows = df.index[known & is_song]
-            if len(song_rows):
-                favs = lm.nearest_favourites(np.array([r for r, k, sgl in zip(rows, known, is_song) if k and sgl]))
-                why_l[song_rows] = ["Played by the listeners who play " + " and ".join(sp.name(f) for f in fv) if fv else None for fv in favs]
-            df["why_model"] = why_l.fillna(df["why_model"])
     # default ranking is the learned model alone; the knowledge re-rank is an opt-in blend
     both = df["pred_model"].notna() & claude.reindex(df.index).notna()
     df["pred_blend"] = np.where(both, 0.6 * claude.reindex(df.index) + 0.4 * df["pred_model"], df["pred_model"].fillna(claude.reindex(df.index)))
@@ -152,7 +144,7 @@ def queue() -> list[dict]:
     df["pop"] = df["item"].map(popularity()) if "item" in df else np.nan
     # variety: each further song by the same artist is nudged down the order (its shown score is unchanged)
     df["spread"] = 0.3 * df.groupby(df["artist"].astype(str).map(norm)).cumcount()
-    df["song"] = df["song"].astype(str).map(strip_edition).str.replace(r"\s*\((DAY|Live)\b[^)]*\)", "", regex=True)
+    df["song"] = df["song"].astype(str).map(strip_edition).str.replace(r"\s*\((DAY|Live|feat\.?|featuring|with)\b[^)]*\)", "", regex=True, case=False)
     df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("Int64").astype(object).where(df["year"].notna(), None)
     cols = ["dz_track", "song", "artist", "album", "year", "cover", "pred", "pred_model", "pred_blend", "why_model", "why_claude",
             "source", "link", "new_artist", "scored_by", "pop", "sd", "spread"]

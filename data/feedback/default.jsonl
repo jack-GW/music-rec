@@ -1,3 +1,8 @@
+{"item": "track:15451338", "signal": "rating", "value": 10.0, "source": "app", "ts": 1796079551.847287}
+{"item": "track:4199155682", "signal": "rating", "value": 10.0, "source": "app", "ts": 1796080091.6534998}
+{"item": "track:77782878", "signal": "rating", "value": 6.0, "source": "app", "ts": 1796080542.7042902}
+{"item": "track:1379123022", "signal": "rating", "value": 9.0, "source": "app", "ts": 1796080546.616982}
+{"item": "track:60725190", "signal": "rating", "value": 6.0, "source": "app", "ts": 1796081044.8698518}
 {"item": "rym:15082623", "signal": "rating", "value": 6.0, "source": "rym", "ts": 1.0}
 {"item": "rym:15009546", "signal": "rating", "value": 6.0, "source": "rym", "ts": 1.0}
 {"item": "rym:15965301", "signal": "rating", "value": 7.0, "source": "rym", "ts": 1.0}
@@ -1009,4 +1014,3 @@
 {"item": "rym:3726743", "signal": "rating", "value": 5.0, "source": "rym", "ts": 1.0}
 {"item": "rym:8159126", "signal": "rating", "value": 7.0, "source": "rym", "ts": 1.0}
 {"item": "rym:7465699", "signal": "rating", "value": 8.0, "source": "rym", "ts": 1.0}
-{"item": "track:15451338", "signal": "rating", "value": 10.0, "source": "app", "ts": 1796079551.847287}

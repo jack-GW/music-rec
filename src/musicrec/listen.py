@@ -1,7 +1,13 @@
 """The listening-behaviour space: albums and tracks embedded from who plays what (ListenBrainz).
 
-Item identity is the pipeline's stable 64-bit key of (artist name, title), so a rating keeps
-pointing at the right row when the model is retrained on a newer dump.
+Item identity is the data pipeline's stable 64-bit key of (artist name, title), so a rating keeps
+pointing at the right row when the model is retrained on a newer dump. The model has millions of
+items, so everything here is memory-mapped and looked up on demand; nothing is loaded wholesale.
+
+Files in data/models/lb/ (written by scripts/modal_lb_train.py):
+  items.npy  float16 (n_items, d+1)     mu.npy, sd.npy   per-column mean and spread
+  n_users.npy  listeners per row        {album,track}_keys.npy / _rows.npy   sorted key -> row
+  albums.arrow, tracks.arrow  (row, artist_name, title, n_users, last_year)   meta.json
 """
 from __future__ import annotations
 
@@ -12,85 +18,133 @@ import unicodedata
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.feather as feather
 
-from .deezer import norm
 from .load import ROOT
-from .match import Index, strip_edition
+from .match import strip_edition
 from .recommender import TasteModel
 
 DIR = ROOT / "data" / "models" / "lb"
+
+
+def available() -> bool:
+    return (DIR / "items.npy").exists() and (DIR / "meta.json").exists()
 
 
 def lb_key(artist: str, title: str) -> int:
     """The data pipeline's item key, recomputed locally: low 64 bits of md5 over the normalised
     (artist, title). Must match scripts/modal_listenbrainz.py's item_key exactly."""
     def n(x: str) -> str:
-        x = unicodedata.normalize("NFC", x).translate(str.maketrans("’‘“”", "\'\'\"\""))
+        x = unicodedata.normalize("NFC", x).translate(str.maketrans("’‘“”", "''\"\""))
         return re.sub(r"\s+", " ", x).strip().lower()
     return int.from_bytes(hashlib.md5((n(artist) + chr(31) + n(title)).encode()).digest()[8:], "little")
 
 
-def available() -> bool:
-    return (DIR / "items.npy").exists()
+def _spellings(s: str) -> list[str]:
+    """Spellings worth trying: MusicBrainz prefers typographic punctuation (‐ … ’) where other sources use ASCII."""
+    out = [s, s.replace("-", "‐"), s.replace("...", "…"), s.replace("‐", "-").replace("–", "-"), s.replace(" & ", " and "), s.replace(" and ", " & ")]
+    return list(dict.fromkeys(x for x in out if x))
+
+
+def _titles(title: str) -> list[str]:
+    bare = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", title).strip()
+    out = []
+    for t in (title, strip_edition(title), bare, title.split(" / ")[0]):
+        out += _spellings(t)
+    return list(dict.fromkeys(x for x in out if x))
+
+
+class Std:
+    """Standardised view of a memory-mapped float16 matrix; rows are converted only when read."""
+
+    def __init__(self, raw: np.ndarray, mu: np.ndarray, sd: np.ndarray):
+        self.raw, self.mu, self.sd = raw, mu.astype(np.float32), sd.astype(np.float32)
+        self.shape = raw.shape
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+    def __getitem__(self, idx) -> np.ndarray:
+        if isinstance(idx, np.ndarray) and idx.ndim == 1 and len(idx) > 1:  # read from disk in row order
+            order = np.argsort(idx)
+            out = np.empty((len(idx), self.shape[1]), np.float32)
+            out[order] = self.raw[idx[order]]
+            return (out - self.mu) / self.sd
+        return (np.asarray(self.raw[idx], dtype=np.float32) - self.mu) / self.sd
+
+    def scores(self, w: np.ndarray, b: float, chunk: int = 1 << 19) -> np.ndarray:
+        """w . standardised(row) + b for every row, without materialising the standardised matrix."""
+        ws = (w / self.sd).astype(np.float32)
+        off = float(b - self.mu @ ws)
+        out = np.empty(len(self.raw), np.float32)
+        for s in range(0, len(self.raw), chunk):
+            out[s : s + chunk] = self.raw[s : s + chunk].astype(np.float32) @ ws + off
+        return out
 
 
 class Space:
-    """Item vectors plus lookups from names and keys to rows."""
+    """Item vectors plus lookups between keys, rows and names."""
 
     def __init__(self):
-        self.albums = pd.read_parquet(DIR / "albums.parquet")
-        self.tracks = pd.read_parquet(DIR / "tracks.parquet")
-        V = np.load(DIR / "items.npy").astype(np.float32)
-        self.mu, self.sd = V.mean(0), V.std(0) + 1e-6
-        self.V = (V - self.mu) / self.sd
-        self.n_albums = len(self.albums)
+        meta = json.loads((DIR / "meta.json").read_text())
+        self.V = Std(np.load(DIR / "items.npy", mmap_mode="r"), np.load(DIR / "mu.npy"), np.load(DIR / "sd.npy"))
+        self.n_albums = meta["n_albums"]
+        self.n_users = np.load(DIR / "n_users.npy", mmap_mode="r")
+        self._keys = {k: (np.load(DIR / f"{k}_keys.npy", mmap_mode="r"), np.load(DIR / f"{k}_rows.npy", mmap_mode="r")) for k in ("album", "track")}
         # how much evidence an item needs before its vector is trusted, scaled to the size of the training data
-        meta = json.loads((DIR / "meta.json").read_text()) if (DIR / "meta.json").exists() else {}
         self.min_users, self.shrink_k = meta.get("min_users", 20), meta.get("shrink_k", 5.0)
-        # keys are 64-bit: keep them as Python ints everywhere (a float would round them)
-        self.album_row = {int(k): int(r) for k, r in zip(self.albums.album_key.to_numpy(np.uint64), self.albums.row)}
-        self.track_row = {int(k): int(r) for k, r in zip(self.tracks.track_key.to_numpy(np.uint64), self.tracks.row)}
-        # listeners per vector row (after variants were merged); older models lack the file
-        f = DIR / "n_users.npy"
-        self.n_users = np.load(f) if f.exists() else np.concatenate([self.albums.n_users.to_numpy(), self.tracks.n_users.to_numpy()])
-        if "variant" in self.tracks:  # keep variants for key lookups above, but list each song and album once
-            self.albums, self.tracks = self.albums[~self.albums.variant], self.tracks[~self.tracks.variant]
-        self._arow = dict(zip(self.albums.row.to_numpy(), range(len(self.albums))))
-        self._trow = dict(zip(self.tracks.row.to_numpy(), range(len(self.tracks))))
-        self._ia = self._it = None
+        self._names: dict[str, pa.Table] = {}
 
-    # -- name matching (fuzzy indexes are slow to build, so only on demand: importers and queue builders)
-    def find_album(self, artist: str, title: str, alt: str | None = None):
-        if self._ia is None:
-            self._ia = Index(self.albums.artist_name, self.albums.release_name, [int(k) for k in self.albums.album_key.to_numpy(np.uint64)])
-        return self._ia.find(artist, title, alt)
+    def _row(self, kind: str, key: int | None) -> int | None:
+        if key is None:
+            return None
+        keys, rows = self._keys[kind]
+        i = int(np.searchsorted(keys, np.uint64(key)))
+        return int(rows[i]) if i < len(keys) and int(keys[i]) == int(key) else None
 
-    def find_track(self, artist: str, title: str, alt: str | None = None):
-        if self._it is None:
-            self._it = Index(self.tracks.artist_name, self.tracks.track_name, [int(k) for k in self.tracks.track_key.to_numpy(np.uint64)])
-        return self._it.find(artist, strip_edition(title.split(" / ")[0]), alt)
+    def album_row(self, key: int | None) -> int | None:
+        return self._row("album", key)
 
-    def exact_track(self, artist: str, title: str):
-        """Instant lookup by recomputing the key, for the app (no index to build)."""
-        for t in dict.fromkeys([title, strip_edition(title)]):
-            k = lb_key(artist, t)
-            if k in self.track_row:
-                return k
+    def track_row(self, key: int | None) -> int | None:
+        return self._row("track", key)
+
+    def _find(self, kind: str, artist: str, title: str, alt: str | None) -> int | None:
+        for a in dict.fromkeys(x for art in (artist, alt) if art for x in _spellings(art)):
+            for t in _titles(title):
+                k = lb_key(a, t)
+                r = self._row(kind, k)
+                if r is not None and self.n_users[r] > 0:
+                    return k
         return None
 
-    def exact_album(self, artist: str, title: str):
-        for t in dict.fromkeys([title, strip_edition(title)]):
-            k = lb_key(artist, t)
-            if k in self.album_row:
-                return k
-        return None
+    def find_album(self, artist: str, title: str, alt: str | None = None) -> int | None:
+        """Key of the album with this artist and title, trying the usual spelling differences."""
+        return self._find("album", artist, title, alt)
+
+    def find_track(self, artist: str, title: str, alt: str | None = None) -> int | None:
+        return self._find("track", artist, title, alt)
+
+    exact_album, exact_track = find_album, find_track
+
+    def names(self, rows) -> pd.DataFrame:
+        """artist_name, title, n_users for the given rows (albums and tracks may be mixed)."""
+        rows = np.asarray(rows, dtype=np.int64)
+        out = []
+        for kind in ("albums", "tracks"):
+            if kind not in self._names:
+                self._names[kind] = feather.read_table(DIR / f"{kind}.arrow", memory_map=True)
+            t = self._names[kind]
+            r = t.column("row").to_numpy()
+            pos = np.searchsorted(r, rows)
+            ok = (pos < len(r)) & (r[np.minimum(pos, len(r) - 1)] == rows)
+            if ok.any():
+                out.append(t.take(pa.array(pos[ok])).to_pandas())
+        return pd.concat(out, ignore_index=True).set_index("row").reindex(rows).reset_index() if out else pd.DataFrame(columns=["row", "artist_name", "title", "n_users"])
 
     def name(self, row: int) -> str:
-        if row in self._arow:
-            a = self.albums.iloc[self._arow[row]]
-            return f"{a.artist_name} – {a.release_name}"
-        t = self.tracks.iloc[self._trow[row]]
-        return f"{t.artist_name} – {t.track_name}"
+        n = self.names([row])
+        return "?" if n.artist_name.isna().all() else f"{n.artist_name[0]} – {n.title[0]}"
 
 
 class ListenModel(TasteModel):
@@ -105,8 +159,5 @@ class ListenModel(TasteModel):
         link = links.get(key)
         if not link:
             return None
-        if link["lb_track"] is not None and link["lb_track"] in self.space.track_row:
-            return self.space.track_row[link["lb_track"]]
-        if link["lb_album"] is not None and link["lb_album"] in self.space.album_row:
-            return self.space.album_row[link["lb_album"]]
-        return None
+        r = self.space.track_row(link["lb_track"])
+        return r if r is not None else self.space.album_row(link["lb_album"])

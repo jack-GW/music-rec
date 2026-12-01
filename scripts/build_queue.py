@@ -140,24 +140,27 @@ sp = lm = None
 if listen.available() and args.songs:
     lm = listen.ListenModel(args.user)
     sp = lm.space
-    T = sp.tracks.copy()
-    T["score"] = shrink(lm.predict(T.row.to_numpy()), T.n_users, lm.b, k=sp.shrink_k)
-    heard = set(lm.rated)
-    T = T[(T.n_users >= sp.min_users) & ~T.row.isin(heard)]
-    T = T[[base_key(a, t) not in rated_base for a, t in zip(T.artist_name, T.track_name)]]
-    T = T.sort_values("score", ascending=False)
+    nu = np.asarray(sp.n_users)
+    s_all = shrink(lm.predict()[sp.n_albums:], nu[sp.n_albums:], lm.b, k=sp.shrink_k)  # every track in the space
+    s_all[nu[sp.n_albums:] < sp.min_users] = -np.inf
+    s_all[[r - sp.n_albums for r in lm.rated if r >= sp.n_albums]] = -np.inf
+    top = sp.n_albums + np.argsort(-s_all)[: args.songs * 10]
+    T = sp.names(top).assign(score=s_all[top - sp.n_albums]).dropna(subset=["artist_name"])
+    T = T[[base_key(a, t) not in rated_base for a, t in zip(T.artist_name, T.title)]]
     T = T[T.groupby(T.artist_name.map(norm)).cumcount() < 2].head(args.songs)  # at most two songs per artist
     favs = lm.nearest_favourites(T.row.to_numpy())
+    fn = sp.names(sorted({f for fv in favs for f in fv}))
+    fav_name = {int(r): f"{a} – {t}" for r, a, t in zip(fn.row, fn.artist_name, fn.title) if isinstance(a, str)}
 
     def resolve_song(arg) -> dict:
         x, fav = arg
-        near = " and ".join(sp.name(f) for f in fav)
-        out = {"artist": x.artist_name, "song": x.track_name, "album": "", "year": np.nan, "kind": "song", "pred": round(float(x.score), 1),
+        near = " and ".join(fav_name[f] for f in fav if f in fav_name)
+        out = {"artist": x.artist_name, "song": x.title, "album": "", "year": np.nan, "kind": "song", "pred": round(float(x.score), 1),
                "source": "listen", "new_artist": norm(x.artist_name) not in rated_artists, "found": "no", "claude": np.nan,
-               "lb_track": str(int(x.track_key)), "reason": f"Played by the listeners who play {near}" if near else ""}
+               "lb_track": str(listen.lb_key(x.artist_name, x.title)), "reason": f"Played by the listeners who play {near}" if near else ""}
         hit = song_cache.get(out["lb_track"])
         if hit is None:
-            t = match_track(x.artist_name, x.track_name)
+            t = match_track(x.artist_name, x.title)
             hit = {"found": "no"} if not t else {"dz_track": t["track_ids"][0], "dz_album": t["dz_album"], "cover": t["cover"], "link": t["link"],
                                                     "album": t.get("dz_album_title", ""), "song": t["dz_title"], "found": "song"}
             song_cache[out["lb_track"]] = hit
@@ -179,11 +182,12 @@ if lm is not None and TR.exists():
     at = pd.read_parquet(TR)
     known = new.dropna(subset=["dz_album"])
     artist_of = {int(a): str(n) for a, n in zip(known.dz_album, known.artist)}
-    at = at[at.dz_album.isin(artist_of)]
-    at["key"] = [sp.exact_track(artist_of[int(a)], t) for a, t in zip(at.dz_album, at.title)]
-    at = at.dropna(subset=["key"])
-    at["row"] = at.key.map(sp.track_row)
-    at["score"] = shrink(lm.predict(at.row.to_numpy(dtype=np.int64)), sp.n_users[at.row.to_numpy(dtype=np.int64)], lm.b, k=sp.shrink_k)
+    at = at[at.dz_album.isin(artist_of) & (at.duration >= 100)]  # not an intro or a skit
+    at["key"] = [sp.find_track(artist_of[int(a)], t) for a, t in zip(at.dz_album, at.title)]
+    at = at[at.key.notna()].copy()
+    at["row"] = [sp.track_row(int(k)) for k in at.key]
+    rows = at.row.to_numpy(dtype=np.int64)
+    at["score"] = shrink(lm.predict(rows), np.asarray(sp.n_users)[rows], lm.b, k=sp.shrink_k)
     best = at.sort_values("score", ascending=False).drop_duplicates("dz_album").set_index("dz_album")
     pick = new.source.isin(["catalogue", "fresh"]) & new.dz_album.isin(best.index) & (new.found != "no")
     b = best.loc[new.dz_album[pick]]
