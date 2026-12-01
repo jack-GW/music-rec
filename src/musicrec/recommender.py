@@ -3,17 +3,17 @@
 The shared model knows albums; a listener is just a small weight vector over the album-vector
 space, refit from their feedback log in a few milliseconds. That refit is the whole of
 "continuous learning": append an event, call fit(), every album in the catalogue is rescored.
+
+The fit is the posterior under a prior learned from thousands of other listeners (prior.py), so
+it needs no tuning per listener and already ranks sensibly after a handful of ratings.
 """
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import Ridge, RidgeCV
-from sklearn.cluster import KMeans
-from sklearn.model_selection import GroupKFold
-
 from . import feedback
 from .load import ROOT
+from .prior import Prior, design
 
 MODELS = ROOT / "data" / "models"
 TRACK_ITEMS = ROOT / "data" / "processed" / "track_items.csv"  # dz_track -> catalogue item, written by queue builders
@@ -51,12 +51,10 @@ def available(tag: str = "prod") -> bool:
 class TasteModel:
     """A listener's weight vector over one item space. Subclasses say which rows a feedback key points at."""
 
-    def __init__(self, V: np.ndarray, user: str):
+    def __init__(self, V: np.ndarray, user: str, prior: Prior | None = None):
         self.V = V
         self.user = user
-        self.n_signals = 0
-        self.w = np.zeros(self.V.shape[1], np.float32)
-        self.b = 6.5
+        self.prior = prior or Prior.flat(V.shape[1])
         self.fit()
 
     def resolve(self, key: str, links: dict) -> int | None:
@@ -78,29 +76,8 @@ class TasteModel:
     def fit(self) -> "TasteModel":
         items, y, w = self.labels()
         self.n_signals = len(items)
-        d = self.V.shape[1]
-        self.x_mean, self.A_inv, self.noise, self.centre, self.cal = np.zeros(d), np.eye(d), 1.5, 6.5, 1.0
-        if len(items) >= 20:
-            m = RidgeCV(alphas=np.logspace(-1, 4, 21)).fit(self.V[items], y, sample_weight=w)
-            self.w, self.b = m.coef_.astype(np.float32), float(m.intercept_)
-            # posterior precision of the taste vector: what the ratings so far pin down, and what they do not
-            X = self.V[items].astype(np.float64)
-            self.x_mean = np.average(X, axis=0, weights=w)
-            Xc = (X - self.x_mean) * np.sqrt(w)[:, None]
-            self.A_inv = np.linalg.inv(Xc.T @ Xc + m.alpha_ * np.eye(d))
-            resid = y - m.predict(self.V[items])
-            self.noise = float(np.sqrt(np.average(resid**2, weights=w)))
-            # Calibration: a model fitted on a few hundred ratings over-reaches on unfamiliar music. Hold out whole
-            # clusters of similar items (a stand-in for "artists never rated"), measure how much of a predicted
-            # deviation from the listener's average actually materialises there, and scale predictions by it.
-            self.centre = float(np.average(y, weights=w))
-            if len(items) >= 100 and abs(len(items) - getattr(self, "_cal_n", -99)) >= 10:
-                groups = KMeans(n_clusters=max(20, len(items) // 5), n_init=1, max_iter=25, random_state=0).fit_predict(X)
-                oof = np.zeros(len(y))
-                for tr, te in GroupKFold(5).split(X, y, groups):
-                    oof[te] = Ridge(alpha=m.alpha_).fit(X[tr], y[tr], sample_weight=w[tr]).predict(X[te])
-                self.cal = float(np.clip(np.cov(oof, y)[0, 1] / max(np.var(oof), 1e-6), 0.3, 1.0))
-                self._cal_n = len(items)
+        self.taste = self.prior.fit(self.V[items], y, w)
+        self.b = float(self.taste.rating(self.taste.b))  # what this listener would give an average item
         self.rated = set(items.tolist())
         fav = y >= 8
         self.fav_items, self.fav_y = items[fav], y[fav]
@@ -118,52 +95,61 @@ class TasteModel:
         return [[int(self.fav_items[j]) for j in row] for row in top]
 
     def uncertainty(self, items) -> np.ndarray:
-        """Standard deviation of the predicted rating that comes from not knowing the listener well
-        enough yet (it shrinks as they rate more music like the item)."""
-        X = self.V[np.asarray(items, dtype=np.int64)].astype(np.float64) - self.x_mean
-        return self.noise * np.sqrt(np.einsum("ij,jk,ik->i", X, self.A_inv, X))
+        """How much of the predicted rating is still open because the listener is not known well enough yet
+        (it shrinks as they rate more music like the item)."""
+        return self.taste.sd(self.V[np.asarray(items, dtype=np.int64)])
 
     def most_informative(self, items, k: int = 12) -> list[int]:
         """The k albums whose ratings would teach the model most, chosen one at a time: each pick
         is the album the model is currently least certain about, assuming the earlier picks get answered."""
         items = np.asarray(items, dtype=np.int64)
-        X = self.V[items].astype(np.float64) - self.x_mean
+        X = design(self.V[items])
         # uncertainty only matters where it could change a recommendation: weight it by how plausible
         # it is that the listener likes the album, so the questions are about contenders, not sure misses
         relevance = 1 / (1 + np.exp(-(self.predict(items) - 6.8) / 0.5))
-        A_inv, chosen = self.A_inv.copy(), []
+        S, chosen = self.taste.S.copy(), []
         for _ in range(min(k, len(items))):
-            var = np.einsum("ij,jk,ik->i", X, A_inv, X) * relevance
+            var = np.einsum("ij,jk,ik->i", X, S, X) * relevance
             var[chosen] = -1
             j = int(var.argmax())
             chosen.append(j)
-            Ax = A_inv @ X[j]
-            A_inv -= np.outer(Ax, Ax) / (1 + X[j] @ Ax)
+            Sx = S @ X[j]
+            S -= np.outer(Sx, Sx) / (self.prior.s2 + X[j] @ Sx)
         return items[chosen].tolist()
 
     def predict(self, items=None) -> np.ndarray:
-        """Calibrated predicted ratings, for the given rows or for every item."""
-        if items is None:  # a memory-mapped space computes this in chunks
-            raw = self.V.scores(self.w, self.b) if hasattr(self.V, "scores") else self.V @ self.w + self.b
-        else:
-            raw = self.V[np.asarray(items, dtype=np.int64)] @ self.w + self.b
-        return self.centre + self.cal * (raw - self.centre)
+        """Predicted ratings, for the given rows or for every item."""
+        t = self.taste
+        if items is not None:
+            return t.predict(self.V[np.asarray(items, dtype=np.int64)])
+        w = t.w.astype(np.float32)  # a memory-mapped space computes the scores in chunks
+        return t.rating(self.V.scores(w, t.b) if hasattr(self.V, "scores") else self.V @ w + t.b)
+
+
+def album_vectors(tag: str = "prod") -> tuple[np.ndarray, int]:
+    """The ratings model's album vectors, standardised, and how many of them have community ratings
+    (rows past that are releases outside the rating data, placed by the text tower alone)."""
+    V = np.load(MODELS / f"hybrid_{tag}.npz")["full"].astype(np.float32)
+    n_core, mu, sd = len(V), V.mean(0), V.std(0) + 1e-6
+    if EXTRA_VECTORS.exists():
+        V = np.concatenate([V, np.load(EXTRA_VECTORS).astype(np.float32)])
+    return (V - mu) / sd, n_core
+
+
+def prior_path(tag: str = "prod"):
+    return MODELS / f"hybrid_{tag}_prior.npz"
 
 
 class Recommender(TasteModel):
     """Album space: community ratings plus the text tower (the hybrid model)."""
 
     def __init__(self, user: str = "default", tag: str = "prod"):
-        V = np.load(MODELS / f"hybrid_{tag}.npz")["full"].astype(np.float32)
-        self.n_core = len(V)  # albums that have ratings in the training data
-        self.mu, self.sd = V.mean(0), V.std(0) + 1e-6
-        if EXTRA_VECTORS.exists():  # releases outside the rating data, placed by the text tower alone
-            V = np.concatenate([V, np.load(EXTRA_VECTORS).astype(np.float32)])
+        V, self.n_core = album_vectors(tag)
         self._legacy = {}
         if TRACK_ITEMS.exists():  # song -> album mapping written by older queue builds and by teach mode
             t = pd.read_csv(TRACK_ITEMS).dropna()
             self._legacy = dict(zip(t.dz_track.astype(int), t["item"].astype(int)))
-        super().__init__((V - self.mu) / self.sd, user)
+        super().__init__(V, user, Prior.load(prior_path(tag)))
 
     def resolve(self, key: str, links: dict) -> int | None:
         kind, _, ident = key.partition(":")

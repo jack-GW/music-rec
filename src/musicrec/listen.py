@@ -24,6 +24,7 @@ import pyarrow.feather as feather
 
 from .load import ROOT
 from .match import strip_edition
+from .prior import Prior
 from .recommender import TasteModel
 
 DIR = ROOT / "data" / "models" / "lb"
@@ -97,9 +98,6 @@ class Space:
         self._keys = {k: (np.load(d / f"{k}_keys.npy", mmap_mode="r"), np.load(d / f"{k}_rows.npy", mmap_mode="r")) for k in ("album", "track")}
         # how much evidence an item needs before its vector is trusted, scaled to the size of the training data
         self.min_users, self.shrink_k = meta.get("min_users", 20), meta.get("shrink_k", 5.0)
-        # Measured on held-out ratings, this space ranks about half as reliably as its fitted spread implies once it is
-        # asked about music unlike anything the listener has rated, so its predictions are pulled in by this factor.
-        self.reliability = meta.get("reliability", 0.6)
         self._names: dict[str, pa.Table] = {}
 
     def _row(self, kind: str, key: int | None) -> int | None:
@@ -153,18 +151,25 @@ class Space:
         return "?" if n.artist_name.isna().all() else f"{n.artist_name[0]} – {n.title[0]}"
 
 
+AOTY_KEYS = ROOT / "data" / "cache" / "aoty_lb_keys.npy"
+
+
+def aoty_rows(sp: Space) -> np.ndarray:
+    """Row of every Album of the Year album in this space, -1 where the space does not know it. Matching by
+    name takes minutes, so the keys are cached: they outlive retraining, rows do not."""
+    if not AOTY_KEYS.exists():
+        a = pd.read_parquet(ROOT / "data/external/aoty/albums.parquet").sort_values("item")
+        np.save(AOTY_KEYS, np.array([sp.find_album(x, y) or 0 for x, y in zip(a.artist.fillna(""), a.title.fillna(""))], dtype=np.uint64))
+    return np.array([-1 if r is None else r for r in (sp.album_row(int(k)) if k else None for k in np.load(AOTY_KEYS))])
+
+
 class ListenModel(TasteModel):
     """A listener's taste vector in the listening-behaviour space. Songs are first-class here: a verdict
     on a song is fitted against that song's own vector, and every track in the space gets a score."""
 
     def __init__(self, user: str = "default", space: Space | None = None):
         self.space = space or Space()
-        super().__init__(self.space.V, user)
-
-    def fit(self) -> "ListenModel":
-        super().fit()
-        self.cal = min(self.cal, self.space.reliability)
-        return self
+        super().__init__(self.space.V, user, Prior.load(self.space.dir / "prior.npz"))
 
     def resolve(self, key: str, links: dict) -> int | None:
         link = links.get(key)

@@ -9,7 +9,9 @@ The test users are fixed (data/cache/bench/test_users.npy), so a ratings model c
 them and compared on equal terms. The listening model has never seen any Album of the Year rating.
 When several spaces are given they are compared on the albums all of them know.
 
-Usage: python scripts/bench_users.py [--lb DIR ...] [--ratings TAG ...] [--users 1500] [--min 100]
+The learned-prior rows run the code the app fits listeners with (musicrec.prior), predictions on the rating scale.
+
+Usage: python scripts/bench_users.py [--lb DIR ...] [--ratings TAG ...] [--prior 3000] [--users 1500] [--min 100]
   --lb DIR       a listening-model directory (default: the installed one, data/models/lb)
   --ratings TAG  item vectors from data/models/hybrid_TAG.npz; only a fair test if TAG was trained without the test users
   --bridge TAG   the first listening space mapped into hybrid_TAG's space: what a ratings-style vector would be for an
@@ -28,7 +30,8 @@ from sklearn.model_selection import GroupKFold
 from threadpoolctl import threadpool_limits
 
 from musicrec.deezer import norm
-from musicrec.listen import DIR, Space
+from musicrec import prior
+from musicrec.listen import DIR, Space, aoty_rows
 from musicrec.load import ROOT
 
 ap = argparse.ArgumentParser()
@@ -41,6 +44,7 @@ ap.add_argument("--min-known", type=int, default=60, help="of those, how many mu
 ap.add_argument("--jobs", type=int, default=4)
 ap.add_argument("--concat", action="store_true", help="also test all the spaces' vectors side by side as one space")
 ap.add_argument("--prior", type=int, default=0, help="also fit each user with a prior over taste vectors learned from this many other users")
+ap.add_argument("--prior-iters", type=int, default=8)
 ap.add_argument("--bridge-alpha", type=float, default=300.0)
 ap.add_argument("--alpha", default="grouped", choices=["grouped", "loo"], help="how the ridge strength is chosen: by held-out artists, or album by album")
 args = ap.parse_args()
@@ -65,22 +69,12 @@ def test_users() -> np.ndarray:
     return np.load(f)[: args.users]
 
 
-def lb_keys(sp: Space) -> np.ndarray:
-    """Listening-space key of every Album of the Year album (0 where it is not found). Keys outlive retraining."""
-    f = BENCH / "aoty_lb_keys.npy"
-    if not f.exists():
-        t = time.time()
-        np.save(f, np.array([sp.find_album(a, b) or 0 for a, b in zip(A.artist.fillna(""), A.title.fillna(""))], dtype=np.uint64))
-        print(f"matched albums to the listening space in {time.time() - t:.0f}s", flush=True)
-    return np.load(f)
-
-
 # ---------- the spaces: name -> (vectors for the albums it knows, index of each album into them or -1)
 spaces: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 listeners = None
 for d in args.lb:
     sp = Space(d)
-    rows = np.array([-1 if r is None else r for r in (sp.album_row(int(k)) if k else None for k in lb_keys(sp))])
+    rows = aoty_rows(sp)
     known = np.flatnonzero(rows >= 0)
     idx = np.full(n_items, -1)
     idx[known] = np.arange(len(known))
@@ -119,6 +113,7 @@ tot, cnt = np.bincount(R.item, R.rating, n_items), np.bincount(R.item, minlength
 
 
 GM, K = float(R.rating.mean()), 3.0
+BLENDS = (0.1, 0.2, 0.3, 0.4, 0.5)
 
 
 def others_mean(items: np.ndarray, y: np.ndarray | None = None) -> np.ndarray:
@@ -163,50 +158,21 @@ def oof(X: np.ndarray, y: np.ndarray, g: np.ndarray, base: np.ndarray | None = N
 
 
 class Prior:
-    """What taste vectors look like across the population, learned from users outside the test set.
+    """A prior over taste vectors (musicrec.prior, the code the app fits listeners with), learned here from users
+    outside the test set. Optionally the crowd's average is one more input alongside the item vector."""
 
-    Every user is modelled as z = x . w + noise, with z their ratings standardised and w drawn from N(mu, Sigma).
-    mu is the typical listener, Sigma says along which directions people really differ, and both are fitted by EM.
-    A new user's vector is then the posterior mean given their ratings: no per-user tuning, and with few ratings
-    the prediction falls back to the typical listener instead of to nothing."""
-
-    def __init__(self, V: np.ndarray, idx: np.ndarray, with_crowd: bool, train: dict, iters: int = 8):
+    def __init__(self, V: np.ndarray, idx: np.ndarray, with_crowd: bool, train: dict):
         self.V, self.idx, self.with_crowd = V, idx, with_crowd
-        rows = idx[common]
-        self.m, self.s = V[rows].mean(0), V[rows].std(0) + 1e-6
-        stats = []
-        for items, y in train.values():
-            X, z = self.feats(items, y), (y - y.mean()) / (y.std() + 1e-9)
-            stats.append((X.T @ X, X.T @ z, float(z @ z), len(z)))
-        d = stats[0][0].shape[0]
-        mu, Sig, s2 = np.zeros(d), np.eye(d) * 0.01, 0.7
-        for _ in range(iters):
-            Si = np.linalg.inv(Sig)
-            ms, Ss, res = [], np.zeros((d, d)), 0.0
-            for G, c, zz, n in stats:
-                S = np.linalg.inv(Si + G / s2)
-                mu_u = S @ (Si @ mu + c / s2)
-                ms.append(mu_u)
-                Ss += S
-                res += zz - 2 * mu_u @ c + mu_u @ G @ mu_u + np.sum(G * S)
-            M = np.array(ms)
-            mu = M.mean(0)
-            Sig = (M - mu).T @ (M - mu) / len(M) + Ss / len(M) + 1e-6 * np.eye(d)
-            s2 = res / sum(n for *_, n in stats)
-        self.mu, self.Si, self.s2 = mu, np.linalg.inv(Sig), s2
+        self.p = prior.learn(((self.feats(items, y), y / 10.0, artist[items]) for items, y in train.values()), args.prior_iters)
 
     def feats(self, items: np.ndarray, y: np.ndarray | None, crowd: np.ndarray | None = None) -> np.ndarray:
-        cols = [(self.V[self.idx[items]] - self.m) / self.s]
-        if self.with_crowd:
-            cols.append(((others_mean(items, y) if crowd is None else crowd)[:, None] - GM) / 10.0)
-        return np.hstack(cols + [np.ones((len(items), 1))]).astype(np.float64)
+        X = self.V[self.idx[items]]
+        if not self.with_crowd:
+            return X
+        return np.hstack([X, ((others_mean(items, y) if crowd is None else crowd)[:, None] - GM) / 10.0])
 
     def oof(self, items: np.ndarray, y: np.ndarray, g: np.ndarray, crowd: np.ndarray) -> np.ndarray:
-        X, out = self.feats(items, y, crowd), np.zeros(len(y))
-        for a, b in GroupKFold(5).split(X, y, g):
-            z = (y[a] - y[a].mean()) / (y[a].std() + 1e-9)
-            out[b] = X[b] @ np.linalg.solve(self.Si + X[a].T @ X[a] / self.s2, self.Si @ self.mu + X[a].T @ z / self.s2)
-        return out
+        return prior.oof(self.p, self.feats(items, y, crowd), y / 10.0, g)
 
 
 def score(y: np.ndarray, p: np.ndarray) -> tuple[float, float]:
@@ -226,6 +192,7 @@ def run(user, items: np.ndarray, y: np.ndarray, in_data: bool = True) -> dict | 
     row["crowd"], row["crowd_top"] = score(y, crowd)
     if listeners is not None:
         row["listeners"], _ = score(y, listeners[items])
+    plain = {}
     for name, (V, idx) in spaces.items():
         X = V[idx[items]]
         row[name], row[name + "_top"] = score(y, oof(X, y, g))
@@ -234,7 +201,14 @@ def run(user, items: np.ndarray, y: np.ndarray, in_data: bool = True) -> dict | 
             pred = pr.oof(items, y, g, crowd)
             row[name + ("+crowd" if with_crowd else "") + " (learned prior)"], _ = score(y, pred)
             if not with_crowd:  # 1.0 means a predicted gap between two albums is, on average, the gap that materialises
-                row[name + " slope"] = float(np.cov(pred, y)[0, 1] / max(pred.var(), 1e-9) / y.std())
+                row[name + " slope"] = float(np.cov(pred, y / 10.0)[0, 1] / max(pred.var(), 1e-9))
+                plain[name.split(":")[0]] = pred
+                top = np.argsort(-pred)[: max(3, len(y) // 33)]  # the highest 3% of predictions: promised and delivered,
+                row[name + " promised"] = float((pred[top].mean() * 10 - y.mean()) / y.std())  # in units of the user's own spread
+                row[name + " delivered"] = float((y[top].mean() - y.mean()) / y.std())
+    if "ratings" in plain and "listening" in plain:  # what share of a blended score should come from the listening space
+        for wl in BLENDS:
+            row[f"blend {wl:.1f}"], _ = score(y, (1 - wl) * plain["ratings"] + wl * plain["listening"])
     return row
 
 
@@ -249,7 +223,10 @@ def report(df: pd.DataFrame, title: str) -> None:
         print(f"  {label:44s} {v.mean():.3f} ± {v.std() / np.sqrt(len(v)):.3f}{gain}{top}")
     for name in spaces:
         if name + " slope" in df:
-            print(f"  calibration slope with the learned prior, {name}: {df[name + ' slope'].median():.2f} (median)")
+            print(f"  calibration slope with the learned prior, {name}: {df[name + ' slope'].median():.2f} (median); its highest 3% of predictions "
+                  f"promise {df[name + ' promised'].mean():+.2f} spreads above the user's average and deliver {df[name + ' delivered'].mean():+.2f}")
+    if "blend 0.1" in df:
+        print("  ratings and listening predictions blended, by the listening share: " + "  ".join(f"{w:.1f}: {df[f'blend {w:.1f}'].mean():.3f}" for w in BLENDS))
 
 
 by_user = {u: (g.item.to_numpy(), g.rating.to_numpy()) for u, g in R[R.user.isin(test_users())].groupby("user")}
@@ -263,6 +240,7 @@ if args.prior:
     train = {u: v for u, v in train.items() if v[1].std() > 0}
     for name, (V, idx) in spaces.items():
         priors[name] = {wc: Prior(V, idx, wc, train) for wc in (False, True)}
+        print(f"  {name}: {' / '.join(f'{pr.p.discount:g}' for pr in priors[name].values())} ratings count as one independent one (without / with the crowd input)", flush=True)
     print(f"learned taste priors from {len(train)} other users in {time.time() - t:.0f}s", flush=True)
 t = time.time()
 with threadpool_limits(1):  # one core per user being scored, instead of every solve grabbing all of them

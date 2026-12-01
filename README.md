@@ -13,8 +13,8 @@ Status: early but working end to end for one listener. Numbers below are from th
  your ratings / thumbs ─────────────┐
                                     ▼
  2.0M ratings from 10k listeners ─► hybrid model ─► album vectors ─► your taste vector ─► ranked catalogue ─► songs
- and 118 critics                    (LLM text tower                   (ridge fit, ms)
-                                     + collaborative residual)
+ and 118 critics                    (LLM text tower                   (fitted with a prior learned
+                                     + collaborative residual)         from other listeners, ms)
 ```
 
 1. **Shared item model** (`src/musicrec/hybrid.py`). Every album gets a vector
@@ -23,9 +23,12 @@ Status: early but working end to end for one listener. Numbers below are from th
    album's ratings. Trained on 1.9M Album of the Year user ratings plus 139k critic scores.
    The residual is randomly dropped in training so the tower alone can place an album
    nobody has rated.
-2. **Per-listener model** (`src/musicrec/recommender.py`). A listener is a small weight
-   vector over that space, refit from their feedback log in milliseconds. This is the
-   continuous learning: each new signal rescoring the whole catalogue.
+2. **Per-listener model** (`src/musicrec/recommender.py`, `src/musicrec/prior.py`). A listener is
+   a small weight vector over that space, refit from their feedback log in milliseconds. This is
+   the continuous learning: each new signal rescoring the whole catalogue. The fit starts from a
+   prior learned from thousands of other listeners (what a typical listener's vector is, and along
+   which directions people really differ), so it needs no tuning per listener and gives sensible
+   picks from the first rating. See the many-listener benchmark below for what that is worth.
 3. **Feedback log** (`src/musicrec/feedback.py`). One append-only log per listener for
    every source: RYM ratings, app thumbs, app ratings. New sources only need an importer.
 4. **The Crate** (`src/musicrec/app.py`). A local web app to audition songs with cover art
@@ -58,8 +61,8 @@ log itself never changes when a model or catalogue is replaced.
 
 The full model (104,391 listeners, 2.7M albums, 6.4M tracks, 709M listener-item pairs, trained in
 17 minutes on one GPU by `scripts/modal_lb_train.py`) knows 934 of this listener's 1,011 rated
-releases. On held-out artists it scores about 0.45 on albums and 0.58 on songs, so it does not beat
-the ratings model where both apply (0.64); its value is songs, recent releases and coverage.
+releases. On held-out artists it scores about 0.48 on albums and 0.60 on songs, so it does not beat
+the ratings model where both apply (0.66); its value is songs, recent releases and coverage.
 Four retraining variants (popularity-weighted negatives at two mixes, a smaller embedding, and a
 control) all landed at 0.43-0.47 on albums and 0.56-0.63 on songs, differences no larger than the
 swing between epochs of a single run, so negative sampling was not the bottleneck.
@@ -110,23 +113,37 @@ paired and good to about ± 0.002. All on the 85,764 albums both spaces know.
 | How a listener's held-out artists are ranked | Listening model | Ratings model |
 |---|---|---|
 | Everyone else's average rating, no personalisation | 0.633 | 0.633 |
-| Taste vector by ridge regression (what the app does today) | 0.475 | 0.601 |
-| Taste vector with a prior learned from 3,000 other users | 0.543 | 0.653 |
-| Same, with the crowd's average as an extra input | 0.654 | 0.659 |
+| Taste vector by ridge regression (the app's first fit) | 0.475 | 0.601 |
+| Taste vector with a prior learned from 3,000 other users (the app's fit now) | 0.545 | 0.648 |
+| Same, with the crowd's average as an extra input (not in the app) | 0.657 | 0.654 |
+
+Blending the two spaces 0.8 / 0.2, as the app does where both know a release, scores 0.654.
 
 What this shows:
 
 - The bar is the crowd's average, and it is high. Most of what looked like "predicting taste"
-  was predicting consensus; the personal part is worth about +0.02 to +0.03 on top.
+  was predicting consensus; the personal part is worth about +0.02 on top.
 - How a listener is fitted matters more than anything tried on the item models. Replacing the
-  per-user ridge with a prior over taste vectors learned from other users (the typical listener,
-  plus the directions along which people really differ, fitted by EM) adds 0.05 to 0.07 with no
-  retraining, and its predictions come out calibrated (slope 0.92 to 0.97).
+  per-user ridge with a prior over taste vectors learned from other users (fitted by EM,
+  `src/musicrec/prior.py`) adds 0.05 to 0.07 with no retraining.
+- One listener's ratings of the same artist move together, so they say less about the listener
+  than their number suggests. Listeners held out of the prior's fit decide by how much: in the
+  listening space three ratings count as one independent one, which is worth 0.012 of the gain.
+- Predictions come out calibrated (a predicted gap between two albums is, on average, the gap
+  that materialises: slope 0.97 to 0.98), except at the very top, where a linear model overshoots
+  a bounded rating scale. The highest 3% of listening-space predictions promised 1.01 of a
+  user's spread above their average and delivered 0.80. A curve from predicted to realised
+  rating, measured on the same held-out listeners, brings the promise down to 0.93. It does
+  nothing for the ratings space (1.17 promised, 1.03 delivered), because every listener
+  available to measure it on was in that model's training data.
 - The listening space does contain the crowd's opinion: one linear map from its vectors predicts
   an album's average rating on unseen artists at 0.76. A single listener's few hundred ratings
   are just too few to find that direction alone, which is what the learned prior supplies.
-- Putting both spaces side by side is no better than the ratings space alone (0.652), and
-  mapping listening vectors into the ratings space is no better than using them directly (0.476).
+- Mapping listening vectors into the ratings space is no better than using them directly.
+
+The same fit on this listener's own ratings (`scripts/eval_listen.py`, differences within his
+noise): listening space 0.44 to 0.48 on albums and 0.58 to 0.60 on songs, ratings space 0.64 to
+0.66.
 
 ## Run it
 
@@ -144,6 +161,7 @@ album embeddings (`scripts/modal_llm_embed.py`, a few minutes on one GPU):
 ```
 python scripts/prep_aoty.py && python scripts/prep_critics.py
 python scripts/train_hybrid.py --tag prod        # ~8 minutes on an M-series laptop
+python scripts/learn_prior.py                    # the prior over taste vectors, ~1 minute; rerun after any retraining
 python scripts/eval_hybrid.py --tag eval         # after training with --holdout
 ```
 
@@ -161,5 +179,7 @@ during preparation. Previews and cover art come from Deezer's public API.
 
 - `src/musicrec/` — `load` (RYM export), `deezer` (matching, previews), `catalog` (SQLite catalogue),
   `match` (cross-catalogue matching), `cf` (matrix factorisation), `hybrid` (shared model),
-  `recommender` (per-listener model), `feedback` (event log), `audio` (CLAP), `app` (The Crate)
+  `prior` (what listeners look like as a population, and the fit of one listener given that),
+  `recommender` (per-listener model), `listen` (listening-behaviour space), `feedback` (event log),
+  `audio` (CLAP), `app` (The Crate)
 - `scripts/` — data preparation, training, evaluation, Modal GPU jobs, queue building, crawler
