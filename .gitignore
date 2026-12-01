@@ -15,3 +15,4 @@ data/models/
 video/media/
 video/*.mp4
 video/audio/
+.venv-tts/

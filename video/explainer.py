@@ -302,8 +302,8 @@ class Explainer(Scene):
 
     # ---------- 8
     def outro(self):
-        a = T("Next: harder training examples,", 36, weight=BOLD)
-        b = T("and more ratings.", 36, YELLOW, weight=BOLD)
+        a = T("Next:", 36, weight=BOLD)
+        b = T("more ratings.", 36, YELLOW, weight=BOLD)
         g = VGroup(a, b).arrange(DOWN, buff=0.3)
         with self.beat("outro", hold=0):
             self.play(FadeIn(g, shift=UP * 0.2))
