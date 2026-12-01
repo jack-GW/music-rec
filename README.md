@@ -56,8 +56,17 @@ Each pick is scored in every space that knows it (`src/musicrec/recommender.py`,
 Feedback keys are resolved to rows of each space through `data/processed/links.csv`, so the
 log itself never changes when a model or catalogue is replaced.
 
+The full model (104,391 listeners, 2.7M albums, 6.4M tracks, 709M listener-item pairs, trained in
+17 minutes on one GPU by `scripts/modal_lb_train.py`) knows 934 of this listener's 1,011 rated
+releases. On held-out artists it scores about 0.45 on albums and 0.58 on songs, so it does not beat
+the ratings model where both apply (0.64); its value is songs, recent releases and coverage.
+Four retraining variants (popularity-weighted negatives at two mixes, a smaller embedding, and a
+control) all landed at 0.43-0.47 on albums and 0.56-0.63 on songs, differences no larger than the
+swing between epochs of a single run, so negative sampling was not the bottleneck.
+
 Also tried, with honest results: audio embeddings trained against the collaborative signal
-on 4,000 albums (0.17 alone, +0.01 on top of text), and a 32B frozen text model (pending).
+on 4,000 albums (0.17 alone, +0.01 on top of text), and a 32B frozen text model (0.49 versus
+0.50 for the 8B one).
 
 ## What has been measured
 
