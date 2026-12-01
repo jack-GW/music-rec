@@ -51,11 +51,16 @@ class Hybrid(nn.Module):
 
 def train(r: pd.DataFrame, E: np.ndarray, n_users: int, cold_items: np.ndarray | None = None, d: int = 64,
           epochs: int = 12, lr: float = 2e-3, l2_user: float = 0.03, l2_delta: float = 0.3, drop: float = 0.5,
-          batch: int = 8192, seed: int = 0, dev: str | None = None, verbose: bool = True) -> Hybrid:
-    """r: user, item, z.  E: (n_items, d_in) text embeddings, row = item id.
+          batch: int = 8192, seed: int = 0, dev: str | None = None, verbose: bool = True,
+          blocks: list[tuple[int, int]] | None = None, block_drop: float | list[float] = 0.0) -> Hybrid:
+    """r: user, item, z.  E: (n_items, d_in) tower inputs, row = item id.
 
     Items in `cold_items` are removed from training and used to measure cold-start error
     (prediction from the tower alone on albums the model has never seen a rating for).
+
+    `blocks` are column ranges of E holding different kinds of evidence about an item (its name, who listens
+    to it). With `block_drop` (one probability, or one per block) each is zeroed at random during training,
+    never all at once, so one tower can place an item from whichever kinds it has.
     """
     dev = dev or device()
     torch.manual_seed(seed)
@@ -100,7 +105,13 @@ def train(r: pd.DataFrame, E: np.ndarray, n_users: int, cold_items: np.ndarray |
         order = tr[torch.randperm(len(tr), device=dev)]
         for k in range(0, len(order), batch):
             b = order[k : k + batch]
-            pred, dl = model(U[b], I[b], Et[I[b]].float(), drop)
+            e = Et[I[b]].float()
+            if blocks and np.max(block_drop) > 0:
+                keep = torch.rand(len(b), len(blocks), device=dev) > torch.as_tensor(block_drop, device=dev)
+                keep[keep.sum(1) == 0] = True
+                for k, (c0, c1) in enumerate(blocks):
+                    e[:, c0:c1] *= keep[:, k : k + 1]
+            pred, dl = model(U[b], I[b], e, drop)
             loss = nn.functional.mse_loss(pred, Z[b]) + l2_user * model.users(U[b]).pow(2).sum(-1).mean() \
                 + l2_delta * dl.pow(2).sum(-1).mean()
             opt.zero_grad()

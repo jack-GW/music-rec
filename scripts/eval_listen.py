@@ -10,10 +10,10 @@ import pandas as pd
 from sklearn.linear_model import RidgeCV
 
 from musicrec import prior
-from musicrec.app import BLEND
+from musicrec.app import BLEND, TAIL
 from musicrec.deezer import norm
 from musicrec.evaluate import metrics
-from musicrec.listen import ListenModel
+from musicrec.listen import ListenModel, Std
 from musicrec.load import load_ratings
 from musicrec.recommender import Recommender, read_links
 
@@ -48,6 +48,12 @@ so = r[r.ra.isna()].dropna(subset=["rt"]).astype({"rt": int})
 Xs = np.asarray(sp.V[so.rt.to_numpy()], dtype=np.float64)
 on_songs = lambda fit: fit.predict(Xs)
 line(f"album-fitted vector on {len(so)} songs", so.rating, {"prior": on_songs(lm.prior.fit(Xa, ya)), "ridge": on_songs(Ridge().fit(Xa, ya))})
+if sp.fused is not None:  # the same songs through the ratings model: taste fitted on rated albums, songs placed by its tower
+    ab = r.dropna(subset=["aoty"]).astype({"aoty": int})
+    fit = rec.prior.fit(np.asarray(rec.V[ab.aoty.to_numpy()], dtype=np.float64), ab.rating.to_numpy(dtype=np.float64))
+    via = fit.predict(Std(sp.fused, rec.mu, rec.sd)[so.rt.to_numpy()])
+    both = TAIL * via + (1 - TAIL) * on_songs(lm.prior.fit(Xa, ya))
+    line(f"same {len(so)} songs via the ratings model", so.rating, {"tower": via, "averaged with the listening space": both})
 
 b = r.dropna(subset=["aoty", "ra"]).astype({"aoty": int, "ra": int})
 y, g = b.rating.to_numpy(dtype=np.float64), pd.factorize(b.artist_latin.map(norm))[0]

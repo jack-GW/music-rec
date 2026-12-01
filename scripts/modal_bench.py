@@ -4,6 +4,8 @@ Same test as scripts/bench_users.py (1,500 fixed Album of the Year users, artist
 the learned prior the app uses), for model directories on the "music-rec-lb" volume. It exists because the laptop
 version stalls whenever the laptop sleeps, and a model can be scored here without downloading it first.
 Scores are reported overall and by release era, with paired differences against the first model given.
+A model may also be a .npy of album vectors from a ratings model (one row per Album of the Year album); that is
+only a fair test if the model was trained without the test users, as scripts/modal_fusion.py does.
 
 What it needs is uploaded once (the rating data stays in the private volume):
   for f in external/aoty/albums.parquet external/aoty/ratings.parquet cache/bench/test_users.npy cache/aoty_lb_keys.npy; do
@@ -53,6 +55,11 @@ def bench(models: list[str], n_prior: int = 3000) -> dict:
     year = pd.to_numeric(A.year, errors="coerce").to_numpy()
     spaces, known, info = {}, np.ones(n_items, bool), {}
     for m in models:
+        if m.endswith(".npy"):  # album vectors of a ratings model, one row per Album of the Year album
+            V = np.load(f"/vol/{m}").astype(np.float32)
+            spaces[m] = (V - V.mean(0)) / (V.std(0) + 1e-6)
+            info[m] = dict(albums_known=n_items)
+            continue
         local = f"/tmp/models/{m.replace('/', '_')}"
         os.makedirs(local, exist_ok=True)
         for f in FILES:  # random reads from a 3 GB file are far quicker from local disk
@@ -74,23 +81,28 @@ def bench(models: list[str], n_prior: int = 3000) -> dict:
     tst = {u: v for u, v in tst.items() if len(v[1]) >= 60}
     eras = {"all": lambda y: np.ones(len(y), bool), "to 2013": lambda y: y <= 2013, "2014 on": lambda y: y >= 2014}
 
-    learn = lambda m: prior.learn(((spaces[m][i], y, artist[i]) for i, y in train.values()))  # noqa: E731
-    ps = dict(zip(models, Parallel(n_jobs=len(models), prefer="threads")(delayed(learn)(m) for m in models)))
+    ps = {m: prior.learn(((spaces[m][i], y, artist[i]) for i, y in train.values())) for m in models}
     print("priors learned", round(time.time() - t0), "s", flush=True)
 
-    def one(items, y):
-        g = artist[items]
-        if len(np.unique(g)) < 5:
-            return None
-        out = {}
+    ratings_like, listening_like = [m for m in models if m.endswith(".npy")], [m for m in models if not m.endswith(".npy")]
+
+    def one(Xs, y, g, yr):
+        out, preds = {}, {}
         for m, p in ps.items():
-            pred = prior.oof(p, spaces[m][items], y, g)
+            preds[m] = pred = prior.oof(p, Xs[m], y, g)
             for e, f in eras.items():
-                k = f(year[items])
+                k = f(yr)
                 out[m, e] = spearmanr(y[k], pred[k]).statistic if k.sum() >= 20 and y[k].std() > 0 else np.nan
+        for a in ratings_like:  # a ratings model's prediction mixed with a listening model's, as the app does
+            for b in listening_like:
+                for w in (0.1, 0.2, 0.3):
+                    out[f"{a} + {w} x {b}", "all"] = spearmanr(y, (1 - w) * preds[a] + w * preds[b]).statistic
         return out
 
-    df = pd.DataFrame([x for x in Parallel(n_jobs=16, prefer="threads")(delayed(one)(i, y) for i, y in tst.values()) if x])
+    # worker processes, not threads: many threads calling into numpy's BLAS at once crashed intermittently
+    jobs = [delayed(one)({m: spaces[m][i] for m in models}, y, artist[i], year[i]) for i, y in tst.values() if len(np.unique(artist[i])) >= 5]
+    print(len(jobs), "users to score", round(time.time() - t0), "s", flush=True)
+    df = pd.DataFrame(Parallel(n_jobs=16, batch_size=32)(jobs))
     res = dict(albums_in_common=int(known.sum()), share_to_2013=round(float(np.mean(year[known] <= 2013)), 3), users=len(df),
                wall_s=round(time.time() - t0), models={})
     for m in models:
@@ -98,6 +110,7 @@ def bench(models: list[str], n_prior: int = 3000) -> dict:
         if m != models[0]:
             d = {e: (df[m, e] - df[models[0], e]).dropna() for e in eras}
             res["models"][m]["vs_first"] = {e: [round(float(v.mean()), 4), round(float(v.std() / np.sqrt(len(v))), 4)] for e, v in d.items()}
+    res["blends"] = {c[0]: round(float(df[c].mean()), 4) for c in df.columns if " x " in c[0]}
     print(res, flush=True)
     return res
 

@@ -12,17 +12,21 @@ Status: early but working end to end for one listener. Numbers below are from th
 ```
  your ratings / thumbs ─────────────┐
                                     ▼
- 2.0M ratings from 10k listeners ─► hybrid model ─► album vectors ─► your taste vector ─► ranked catalogue ─► songs
- and 118 critics                    (LLM text tower                   (fitted with a prior learned
-                                     + collaborative residual)         from other listeners, ms)
+ 2.0M ratings from 10k listeners ─► hybrid model ─► item vectors ─► your taste vector ─► ranked catalogue ─► songs
+ and 118 critics                    (tower over the name and         (fitted with a prior learned
+ 3.2B plays ─► listening model ───►  the listening vector             from other listeners, ms)
+                                     + collaborative residual)
 ```
 
 1. **Shared item model** (`src/musicrec/hybrid.py`). Every album gets a vector
-   `q = tower(e) + delta`, where `e` is a frozen 8B-LLM embedding of
-   `"Artist - Title (year kind)"` and `delta` is a collaborative residual learned from that
-   album's ratings. Trained on 1.9M Album of the Year user ratings plus 139k critic scores.
-   The residual is randomly dropped in training so the tower alone can place an album
-   nobody has rated.
+   `q = tower(name, listening) + delta`. `name` is a frozen 8B-LLM embedding of
+   `"Artist - Title (year kind)"`, `listening` is the item's vector in the listening-behaviour
+   model below, and `delta` is a collaborative residual learned from that album's ratings.
+   Trained on 1.9M Album of the Year user ratings plus 139k critic scores. The residual is
+   randomly dropped in training, and so are the two tower inputs (the name 80% of the time, the
+   listening vector 20%), so one tower can place anything from whatever is known about it: an
+   album nobody has rated, a brand-new release with only a name, or any of the 9.1M albums and
+   tracks that only the listening model knows.
 2. **Per-listener model** (`src/musicrec/recommender.py`, `src/musicrec/prior.py`). A listener is
    a small weight vector over that space, refit from their feedback log in milliseconds. This is
    the continuous learning: each new signal rescoring the whole catalogue. The fit starts from a
@@ -56,6 +60,9 @@ songs he had rated separately at Spearman 0.56, with 84% of its top tenth rated 
 
 Each pick is scored in every space that knows it (`src/musicrec/recommender.py`,
 `src/musicrec/listen.py`); a verdict on a song is fitted against that song's own vector.
+A song or album that only the listening model knows is scored half by the listening space and
+half by the ratings model, through the ratings-space vector the tower gives it
+(`data/models/lb/fused.npy`, one row per item of the listening model).
 Feedback keys are resolved to rows of each space through `data/processed/links.csv`, so the
 log itself never changes when a model or catalogue is replaced.
 
@@ -145,6 +152,42 @@ The same fit on this listener's own ratings (`scripts/eval_listen.py`, differenc
 noise): listening space 0.44 to 0.48 on albums and 0.58 to 0.60 on songs, ratings space 0.64 to
 0.66.
 
+### More listeners did not help; giving the ratings model the listening vector did
+
+**More listening data.** MLHD+ (Last.fm histories, 2005-2013; `scripts/modal_mlhd.py`) adds 594,415
+listeners and 20.5 billion plays to ListenBrainz's 104k listeners: 5.5 billion listener-item pairs
+instead of 0.7 billion. The same listening model retrained on both (`scripts/modal_lb_train.py`, tag
+`lbmlhd`) is slightly worse on the benchmark, and worst exactly where the new data is:
+
+| Listening model, learned prior | All albums | Released to 2013 | 2014 on |
+|---|---|---|---|
+| ListenBrainz only (installed) | 0.545 | 0.432 | 0.534 |
+| ListenBrainz + MLHD+ | 0.539 | 0.417 | 0.530 |
+
+What people played together on Last.fm a decade ago says less about these raters' taste than
+ListenBrainz does; listener count was not the limit. The plays are kept in order on the volume
+(`mlhd/events/`) for sequence models.
+
+**Fusion** (`scripts/modal_fusion.py`). The ratings model's tower used to see only an item's name.
+Given the item's listening vector as well, it places albums better whether or not they have
+ratings. Same 1,500 held-out listeners; the unrated test removes a fifth of all artists from
+training and asks about their 17,003 albums that have listeners:
+
+| | Name-only tower (before) | Fused tower (installed) |
+|---|---|---|
+| Rated albums, ratings model alone | 0.646 | 0.658 |
+| Rated albums, blended with the listening space as the app does | 0.653 | 0.660 |
+| Unrated albums: ratings model alone | 0.449 | 0.570 |
+| Unrated albums: averaged with the listening space | 0.543 | 0.570 |
+| Unrated, only listeners known (every song): tower alone / averaged | - / 0.531 | 0.551 / 0.554 |
+
+The 0.531 is the listening space on its own, which is how such items were scored before. Hiding the
+name less often in training (30%) scores 0.660 on rated albums but 0.545 on listeners-only items;
+since songs are listeners-only, the 80% setting is installed. On this listener's 171 separately
+rated songs the fused path scores 0.62 against 0.60, and 82% of its top tenth are songs he rated
+8 or higher against 59%. `scripts/modal_bench.py` is the benchmark on Modal (the laptop version
+stalls when the laptop sleeps).
+
 ## Run it
 
 ```
@@ -160,8 +203,11 @@ album embeddings (`scripts/modal_llm_embed.py`, a few minutes on one GPU):
 
 ```
 python scripts/prep_aoty.py && python scripts/prep_critics.py
-python scripts/train_hybrid.py --tag prod        # ~8 minutes on an M-series laptop
+python scripts/train_hybrid.py --tag prod        # name-only ratings model, ~8 minutes on an M-series laptop
 python scripts/learn_prior.py                    # the prior over taste vectors, ~1 minute; rerun after any retraining
+# or, with the listening model on Modal, the fused ratings model the app now uses (a minute on one GPU):
+modal deploy scripts/modal_fusion.py             # then spawn `produce`, and
+python scripts/install_fused.py                  # fetch it, place every item, relearn the priors
 python scripts/eval_hybrid.py --tag eval         # after training with --holdout
 ```
 

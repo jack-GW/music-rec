@@ -48,7 +48,7 @@ def run(name: str, rows: np.ndarray, V, out) -> None:
           f"{p.discount:g} ratings count as one independent one, {time.time() - t:.0f}s -> {out.relative_to(ROOT)}", flush=True)
 
 
-V, n_core = album_vectors(args.tag)
+V, n_core, _, _ = album_vectors(args.tag)
 run("ratings space", np.arange(n_items), V, prior_path(args.tag))
 if listen.available():
     sp = listen.Space()

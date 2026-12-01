@@ -48,7 +48,8 @@ def rec():
     return _rec
 
 
-BLEND = (0.8, 0.2)  # ratings space vs listening space, where a pick is known to both
+BLEND = (0.9, 0.1)  # ratings space vs listening space, where a pick is known to both
+TAIL = 0.5  # share of the ratings model in the score of a pick only the listening model knows (its tower placed it)
 _lrec = None
 
 
@@ -125,13 +126,17 @@ def queue() -> list[dict]:
         known = np.array([r is not None for r in rows])
         if known.any():
             rr = np.array([r for r in rows if r is not None], dtype=np.int64)
-            lb = recommender.shrink(lm.predict(rr), np.asarray(sp.n_users)[rr], lm.b, k=sp.shrink_k).clip(1, 10)
-            df["pred_listen"] = np.nan
-            df.loc[known, "pred_listen"] = lb
+            nu = np.asarray(sp.n_users)[rr]
+            lb = recommender.shrink(lm.predict(rr), nu, lm.b, k=sp.shrink_k).clip(1, 10)
+            df["pred_listen"] = df["pred_tail"] = np.nan
+            df.loc[known, "pred_listen"] = df.loc[known, "pred_tail"] = lb
+            fu = listen.in_ratings_space(r, sp, rr) if r is not None else None
+            if fu is not None:  # a song or album outside the rating data: the ratings model's view of it, via its tower
+                df.loc[known, "pred_tail"] = TAIL * recommender.shrink(fu, nu, r.b, k=sp.shrink_k).clip(1, 10) + (1 - TAIL) * lb
             # where both spaces know the pick, blend them
             both_spaces = df["pred_model"].notna() & df["pred_listen"].notna()
-            wa, wl = BLEND  # fitted by cross-validation on held-out ratings; see README
-            df["pred_model"] = np.where(both_spaces, wa * df["pred_model"] + wl * df["pred_listen"], df["pred_model"].fillna(df["pred_listen"]))
+            wa, wl = BLEND  # measured on held-out listeners; see README
+            df["pred_model"] = np.where(both_spaces, wa * df["pred_model"] + wl * df["pred_listen"], df["pred_model"].fillna(df["pred_tail"]))
             df.loc[known, "sd"] = df.loc[known, "sd"].fillna(pd.Series(lm.uncertainty(rr), index=df.index[known]))
     # default ranking is the learned model alone; the knowledge re-rank is an opt-in blend
     both = df["pred_model"].notna() & claude.reindex(df.index).notna()

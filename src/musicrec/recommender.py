@@ -126,14 +126,15 @@ class TasteModel:
         return t.rating(self.V.scores(w, t.b) if hasattr(self.V, "scores") else self.V @ w + t.b)
 
 
-def album_vectors(tag: str = "prod") -> tuple[np.ndarray, int]:
-    """The ratings model's album vectors, standardised, and how many of them have community ratings
-    (rows past that are releases outside the rating data, placed by the text tower alone)."""
+def album_vectors(tag: str = "prod") -> tuple[np.ndarray, int, np.ndarray, np.ndarray]:
+    """The ratings model's album vectors, standardised; how many of them have community ratings (rows past that
+    are releases outside the rating data, placed by the tower alone); and the mean and spread they were
+    standardised with, which any other vector from the same tower must share."""
     V = np.load(MODELS / f"hybrid_{tag}.npz")["full"].astype(np.float32)
     n_core, mu, sd = len(V), V.mean(0), V.std(0) + 1e-6
     if EXTRA_VECTORS.exists():
         V = np.concatenate([V, np.load(EXTRA_VECTORS).astype(np.float32)])
-    return (V - mu) / sd, n_core
+    return (V - mu) / sd, n_core, mu, sd
 
 
 def prior_path(tag: str = "prod"):
@@ -141,10 +142,10 @@ def prior_path(tag: str = "prod"):
 
 
 class Recommender(TasteModel):
-    """Album space: community ratings plus the text tower (the hybrid model)."""
+    """Ratings space: every rated album, plus whatever else the model's tower has been asked to place."""
 
     def __init__(self, user: str = "default", tag: str = "prod"):
-        V, self.n_core = album_vectors(tag)
+        V, self.n_core, self.mu, self.sd = album_vectors(tag)
         self._legacy = {}
         if TRACK_ITEMS.exists():  # song -> album mapping written by older queue builds and by teach mode
             t = pd.read_csv(TRACK_ITEMS).dropna()

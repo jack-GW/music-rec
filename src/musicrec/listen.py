@@ -8,6 +8,8 @@ Files in data/models/lb/ (written by scripts/modal_lb_train.py):
   items.npy  float16 (n_items, d+1)     mu.npy, sd.npy   per-column mean and spread
   n_users.npy  listeners per row        {album,track}_keys.npy / _rows.npy   sorted key -> row
   albums.arrow, tracks.arrow  (row, artist_name, title, n_users, last_year)   meta.json
+  fused.npy  float16 (n_items, 65), optional: each row placed in the ratings space by the ratings model's tower
+             from its listening vector (scripts/modal_fusion.py), so the ratings model can score songs too
 """
 from __future__ import annotations
 
@@ -95,6 +97,7 @@ class Space:
         self.V = Std(np.load(d / "items.npy", mmap_mode="r"), np.load(d / "mu.npy"), np.load(d / "sd.npy"))
         self.n_albums = meta["n_albums"]
         self.n_users = np.load(d / "n_users.npy", mmap_mode="r")
+        self.fused = np.load(d / "fused.npy", mmap_mode="r") if (d / "fused.npy").exists() else None
         self._keys = {k: (np.load(d / f"{k}_keys.npy", mmap_mode="r"), np.load(d / f"{k}_rows.npy", mmap_mode="r")) for k in ("album", "track")}
         # how much evidence an item needs before its vector is trusted, scaled to the size of the training data
         self.min_users, self.shrink_k = meta.get("min_users", 20), meta.get("shrink_k", 5.0)
@@ -149,6 +152,17 @@ class Space:
     def name(self, row: int) -> str:
         n = self.names([row])
         return "?" if n.artist_name.isna().all() else f"{n.artist_name[0]} – {n.title[0]}"
+
+
+def in_ratings_space(rec, sp: Space, rows=None) -> np.ndarray | None:
+    """The ratings model's predicted rating for rows of the listening model (every row when `rows` is None), or
+    None when the rows have not been placed in the ratings space. `rec` is the listener's Recommender."""
+    if sp.fused is None:
+        return None
+    F, t = Std(sp.fused, rec.mu, rec.sd), rec.taste
+    if rows is None:
+        return t.rating(F.scores(t.w.astype(np.float32), t.b))
+    return t.predict(F[np.asarray(rows, dtype=np.int64)])
 
 
 AOTY_KEYS = ROOT / "data" / "cache" / "aoty_lb_keys.npy"

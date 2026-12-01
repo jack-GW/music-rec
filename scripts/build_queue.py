@@ -18,6 +18,7 @@ from musicrec.load import ROOT, load_ratings
 from musicrec.match import Index, base_key
 from musicrec.catalog import cover
 from musicrec import listen
+from musicrec.app import TAIL
 from musicrec.recommender import EXTRA_ITEMS, Recommender, shrink, write_links
 
 ap = argparse.ArgumentParser()
@@ -136,12 +137,15 @@ if EXTRA_ITEMS.exists() and args.fresh:
     print(f"fresh releases: {(fresh.found != 'no').sum()} playable of {len(fresh)}")
 
 # ---- songs straight from the listening-behaviour space: every track there has its own score
-sp = lm = None
+sp = lm = fused = None
 if listen.available() and args.songs:
     lm = listen.ListenModel(args.user)
     sp = lm.space
     nu = np.asarray(sp.n_users)
     s_all = shrink(lm.predict()[sp.n_albums:], nu[sp.n_albums:], lm.b, k=sp.shrink_k)  # every track in the space
+    fused = listen.in_ratings_space(rec, sp)  # and the ratings model's view of each, where its tower has placed them
+    if fused is not None:
+        s_all = (1 - TAIL) * s_all + TAIL * shrink(fused[sp.n_albums:], nu[sp.n_albums:], rec.b, k=sp.shrink_k)
     s_all[nu[sp.n_albums:] < sp.min_users] = -np.inf
     s_all[[r - sp.n_albums for r in lm.rated if r >= sp.n_albums]] = -np.inf
     top = sp.n_albums + np.argsort(-s_all)[: args.songs * 10]
@@ -188,6 +192,8 @@ if lm is not None and TR.exists():
     at["row"] = [sp.track_row(int(k)) for k in at.key]
     rows = at.row.to_numpy(dtype=np.int64)
     at["score"] = shrink(lm.predict(rows), np.asarray(sp.n_users)[rows], lm.b, k=sp.shrink_k)
+    if fused is not None:
+        at["score"] = (1 - TAIL) * at.score + TAIL * shrink(fused[rows], np.asarray(sp.n_users)[rows], rec.b, k=sp.shrink_k)
     best = at.sort_values("score", ascending=False).drop_duplicates("dz_album").set_index("dz_album")
     pick = new.source.isin(["catalogue", "fresh"]) & new.dz_album.isin(best.index) & (new.found != "no")
     b = best.loc[new.dz_album[pick]]
