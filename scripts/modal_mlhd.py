@@ -248,7 +248,8 @@ def merge(tag: str, lb_tag: str, out_tag: str, min_users: int) -> dict:
             WITH a AS (SELECT {kind}_key AS key, artist_name, {name_col} AS name, {mbid} AS mbid, n_users, n_plays, last_year
                        FROM read_parquet('{lb}/{kind}s.parquet')
                        UNION ALL
-                       SELECT key, artist_name, name, mbid, n_users, n_plays, last_year FROM read_parquet('{s2}_items/*.parquet'))
+                       SELECT key, artist_name, name, mbid, n_users, n_plays, CASE WHEN last_year BETWEEN 2002 AND 2014 THEN last_year END
+                       FROM read_parquet('{s2}_items/*.parquet'))  -- a few plays carry junk timestamps
             SELECT key, arg_max(artist_name, n_plays) AS artist_name, arg_max(name, n_plays) AS name,
                    arg_max(mbid, n_plays) FILTER (WHERE mbid IS NOT NULL) AS mbid,
                    sum(n_users)::INTEGER AS n_users, sum(n_plays)::BIGINT AS n_plays, max(last_year) AS last_year

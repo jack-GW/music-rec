@@ -1,7 +1,9 @@
-"""Train the listening-behaviour model on the full ListenBrainz tables, on a Modal GPU.
+"""Train the listening-behaviour model on the listener x item tables, on a Modal GPU.
 
-Reads <tag>/out/{albums,tracks,user_albums,user_tracks}.parquet from the "music-rec-lb" volume
-(written by scripts/modal_listenbrainz.py) and writes <tag>/model/: items.npy (float16, one row per item,
+Reads <tag>/out/{albums,tracks,user_albums,user_tracks}.parquet from the "music-rec-lb" volume (written by
+scripts/modal_listenbrainz.py, or by scripts/modal_mlhd.py for ListenBrainz and MLHD+ together: tag lbmlhd, with
+group_split=100_000_000 so that MLHD+ listeners are only contrasted with music that existed in their data)
+and writes <tag>/model/: items.npy (float16, one row per item,
 d columns + bias), mu/sd/n_users.npy, sorted key -> row tables, albums.arrow and tracks.arrow (names), meta.json.
 
 A complete model is saved to the volume after every epoch.
@@ -19,27 +21,33 @@ import modal
 app = modal.App("music-rec-lb-train")
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .pip_install("torch==2.5.1", "numpy", "pyarrow", "pandas", "scikit-learn", "scipy")
+    .pip_install("torch>=2.8,<3", "numpy", "pyarrow", "pandas", "scikit-learn", "scipy")  # 2.5 has no kernels for Modal's newest GPUs
     .add_local_file(Path(__file__).resolve().parents[1] / "src" / "musicrec" / "implicit.py", "/root/implicit.py")
 )
 vol = modal.Volume.from_name("music-rec-lb")
 
 
-@app.function(image=image, gpu=["A100-80GB", "H100"], memory=120_000, cpu=8, volumes={"/vol": vol}, timeout=4 * 3600)
+# The pairs alone take 55 GB of GPU memory, so nothing with 80 GB will do.
+@app.function(image=image, gpu="H200", memory=200_000, cpu=16, volumes={"/vol": vol}, timeout=10 * 3600)
 def train(tag: str, d: int = 128, epochs: int = 4, min_album_users: int = 10, min_track_users: int = 10, batch: int = 1 << 19,
-          negatives: int = 16, neg_power: float = 0.0, neg_mix: float = 0.5, out_name: str = "model", probe: dict | None = None) -> dict:
+          negatives: int = 16, neg_power: float = 0.0, neg_mix: float = 0.5, out_name: str = "model", probe: dict | None = None,
+          group_split: int | None = None, max_batches: int | None = None) -> dict:
     """`probe` (optional) is one listener's held-out test: album keys with ratings and artist groups, and song keys with
-    ratings. After every epoch the model is scored on it, so variants can be compared without downloading them."""
+    ratings. After every epoch the model is scored on it, so variants can be compared without downloading them.
+    `group_split`: listeners with ids from this value up are a second group, whose negatives come only from items
+    that group played. `max_batches` reads only that many 16.7M-row batches of each table, for a quick trial run."""
     import time
 
     import numpy as np
     import pandas as pd
     import pyarrow.parquet as pq
+
     import torch
 
     import implicit
 
     t0 = time.time()
+    print("GPU:", torch.cuda.get_device_name(0), f"{torch.cuda.get_device_properties(0).total_memory / 2**30:.0f} GiB, torch {torch.__version__}", flush=True)
     out = f"/vol/{tag}/out"
     albums = pd.read_parquet(f"{out}/albums.parquet", columns=["album_id", "album_key", "artist_name", "release_name", "release_mbid", "n_users", "n_plays", "last_year"])
     tracks = pd.read_parquet(f"{out}/tracks.parquet", columns=["track_id", "track_key", "artist_name", "track_name", "recording_mbid", "n_users", "n_plays", "last_year"])
@@ -55,27 +63,52 @@ def train(tag: str, d: int = 128, epochs: int = 4, min_album_users: int = 10, mi
 
     ca, ct = canon(albums, "release_mbid"), canon(tracks, "recording_mbid")
 
-    def remap(ids: np.ndarray, keep: np.ndarray, to: np.ndarray) -> np.ndarray:
-        lut = np.full(int(max(ids.max(), keep.max())) + 1, -1, dtype=np.int64)
-        lut[keep] = to
-        return lut[ids]
+    albums["last_year"] = albums.last_year.where(albums.last_year <= 2026)  # a few plays carry junk timestamps
+    tracks["last_year"] = tracks.last_year.where(tracks.last_year <= 2026)
 
-    ua = pq.read_table(f"{out}/user_albums.parquet", columns=["user_id", "album_id", "plays"])
-    ut = pq.read_table(f"{out}/user_tracks.parquet", columns=["user_id", "track_id", "plays"])
-    ia = remap(ua["album_id"].to_numpy(), albums.album_id.to_numpy(), ca)
-    it = remap(ut["track_id"].to_numpy(), tracks.track_id.to_numpy(), na + ct)
-    u = np.concatenate([ua["user_id"].to_numpy()[ia >= 0], ut["user_id"].to_numpy()[it >= 0]])
-    plays = np.concatenate([ua["plays"].to_numpy()[ia >= 0], ut["plays"].to_numpy()[it >= 0]]).astype(np.int64)
-    i = np.concatenate([ia[ia >= 0], it[it >= 0]])
-    del ua, ut, ia, it
-    users, u = np.unique(u, return_inverse=True)
-    # after merging variants a listener can hold several rows for one item: add their plays together
-    code = u.astype(np.int64) * (na + nt) + i
-    code, inv = np.unique(code, return_inverse=True)
-    plays = np.bincount(inv, weights=plays).astype(np.float32)
-    u, i = (code // (na + nt)).astype(np.int32), (code % (na + nt)).astype(np.int32)
-    del code, inv
-    n_listeners = np.bincount(i, minlength=na + nt).astype(np.int32)
+    # Billions of pairs: read straight into three flat arrays (10 bytes a pair) and never sort or copy them.
+    files = [(pq.ParquetFile(f"{out}/user_albums.parquet"), "album_id", albums.album_id.to_numpy(), ca),
+             (pq.ParquetFile(f"{out}/user_tracks.parquet"), "track_id", tracks.track_id.to_numpy(), na + ct)]
+    total = sum(f.metadata.num_rows for f, *_ in files)
+    u, i, plays = np.empty(total, np.int32), np.empty(total, np.int32), np.empty(total, np.uint16)
+    n = 0
+    for f, col, keep, to in files:
+        lut = np.full(int(keep.max()) + 1, -1, dtype=np.int32)
+        lut[keep] = to
+        for k, bt in enumerate(f.iter_batches(batch_size=1 << 24, columns=["user_id", col, "plays"])):
+            if max_batches is not None and k >= max_batches:
+                break
+            get = lambda c: bt.column(bt.schema.get_field_index(c)).to_numpy()  # noqa: E731
+            ids = get(col)
+            rows = np.where(ids < len(lut), lut[np.minimum(ids, len(lut) - 1)], -1)
+            ok = rows >= 0
+            m = int(ok.sum())
+            u[n : n + m], i[n : n + m], plays[n : n + m] = get("user_id")[ok], rows[ok], np.minimum(get("plays")[ok], 65535)
+            n += m
+        print(f"read {col[:-3]} pairs, {n:,} so far, {time.time() - t0:.0f}s", flush=True)
+    u, i, plays = u[:n], i[:n], plays[:n]
+    # A listener who played two spellings that were merged into one item keeps two rows for it; that is rare
+    # and harmless, and merging them would mean sorting everything.
+    C = 1 << 27
+    present = np.zeros(int(max(u[a : a + C].max() for a in range(0, n, C))) + 1, bool)
+    n_listeners = np.zeros(na + nt, np.int64)
+    for a in range(0, n, C):
+        present[u[a : a + C]] = True
+        n_listeners += np.bincount(i[a : a + C], minlength=na + nt)
+    n_listeners = n_listeners.astype(np.int32)
+    users = np.flatnonzero(present)
+    dense = np.cumsum(present, dtype=np.int32) - 1
+    for a in range(0, n, C):
+        u[a : a + C] = dense[u[a : a + C]]
+    del present, dense
+    user_group = group_items = None
+    if group_split is not None:
+        user_group = (users >= group_split).astype(np.int64)
+        seen = np.zeros(na + nt, bool)
+        for a in range(0, n, C):
+            seen[i[a : a + C][user_group[u[a : a + C]] == 1]] = True
+        group_items = [np.arange(na + nt), np.flatnonzero(seen)]
+        print(f"{int(user_group.sum()):,} listeners in the second group, contrasted with {int(seen.sum()):,} items", flush=True)
     print(f"{len(users):,} listeners, {na:,} albums ({(ca != np.arange(na)).sum():,} variants merged), {nt:,} tracks "
           f"({(ct != np.arange(nt)).sum():,} merged), {len(u):,} pairs; loaded in {time.time() - t0:.0f}s", flush=True)
 
@@ -106,7 +139,7 @@ def train(tag: str, d: int = 128, epochs: int = 4, min_album_users: int = 10, mi
         feather.write_feather(a_out.rename(columns={"release_name": "title"}).reset_index(drop=True), f"{m}/albums.arrow", compression="uncompressed")
         feather.write_feather(t_out.rename(columns={"track_name": "title"}).reset_index(drop=True), f"{m}/tracks.arrow", compression="uncompressed")
         meta = {"n_albums": na, "n_items": na + nt, "d": d, "listeners": int(len(users)), "pairs": int(len(u)), "min_users": 30, "shrink_k": 20.0,
-                "source": f"ListenBrainz {tag}", "epochs_done": ep + 1}
+                "source": tag, "epochs_done": ep + 1}
         with open(f"{m}/meta.json", "w") as fh:
             json.dump(meta, fh)
         vol.commit()
@@ -143,7 +176,8 @@ def train(tag: str, d: int = 128, epochs: int = 4, min_album_users: int = 10, mi
                 "n_albums": len(ar), "n_songs": len(sr)}
 
     implicit.train(u, i, plays, len(users), na + nt, [(0, na), (na, na + nt)], d=d, epochs=epochs, batch=batch,
-                   negatives=negatives, dev="cuda", sparse=True, on_epoch=export, neg_power=neg_power, neg_mix=neg_mix)
+                   negatives=negatives, dev="cuda", sparse=True, on_epoch=export, neg_power=neg_power, neg_mix=neg_mix,
+                   user_group=user_group, group_items=group_items)
     vol.commit()
     return {"listeners": int(len(users)), "albums": na, "tracks": nt, "pairs": int(len(u)), "d": d, "epochs": epochs, "out_name": out_name,
             "neg_power": neg_power, "neg_mix": neg_mix, "probe": scores, "load_s": round(t1 - t0), "train_s": round(time.time() - t1)}
