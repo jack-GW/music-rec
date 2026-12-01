@@ -31,7 +31,7 @@ class ImplicitMF(nn.Module):
 
 def train(u: np.ndarray, i: np.ndarray, plays: np.ndarray, n_users: int, n_items: int, segments: list[tuple[int, int]],
           d: int = 64, epochs: int = 6, batch: int = 1 << 18, negatives: int = 4, lr: float = 0.01, l2: float = 1e-6,
-          dev: str = "cpu", seed: int = 0, verbose: bool = True, sparse: bool = False) -> ImplicitMF:
+          dev: str = "cpu", seed: int = 0, verbose: bool = True, sparse: bool = False, on_epoch=None) -> ImplicitMF:
     """u, i, plays: one row per (listener, item) pair. `segments` are the [start, end) item-id ranges
     of each item kind (albums, tracks); negatives for a pair are drawn from the pair's own segment."""
     torch.manual_seed(seed)
@@ -89,4 +89,6 @@ def train(u: np.ndarray, i: np.ndarray, plays: np.ndarray, n_users: int, n_items
             total += loss.item()
         if verbose:
             print(f"epoch {ep}  loss {total / steps:.4f}  held-out pairs ranked above a random item: {auc():.4f}", flush=True)
+        if on_epoch is not None:  # e.g. save a checkpoint, so a long run that is interrupted still leaves a model
+            on_epoch(model, ep)
     return model.eval()
