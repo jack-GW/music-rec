@@ -14,3 +14,4 @@ data/models/
 .venv-manim/
 video/media/
 video/*.mp4
+video/audio/
