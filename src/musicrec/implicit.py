@@ -31,7 +31,8 @@ class ImplicitMF(nn.Module):
 
 def train(u: np.ndarray, i: np.ndarray, plays: np.ndarray, n_users: int, n_items: int, segments: list[tuple[int, int]],
           d: int = 64, epochs: int = 6, batch: int = 1 << 18, negatives: int = 4, lr: float = 0.01, l2: float = 1e-6,
-          dev: str = "cpu", seed: int = 0, verbose: bool = True, sparse: bool = False, on_epoch=None) -> ImplicitMF:
+          dev: str = "cpu", seed: int = 0, verbose: bool = True, sparse: bool = False, on_epoch=None,
+          neg_power: float = 0.0, neg_mix: float = 0.5) -> ImplicitMF:
     """u, i, plays: one row per (listener, item) pair. `segments` are the [start, end) item-id ranges
     of each item kind (albums, tracks); negatives for a pair are drawn from the pair's own segment."""
     torch.manual_seed(seed)
@@ -58,9 +59,29 @@ def train(u: np.ndarray, i: np.ndarray, plays: np.ndarray, n_users: int, n_items
     model = ImplicitMF(n_users, n_items, d, sparse=sparse).to(dev)
     opt = (torch.optim.SparseAdam if sparse else torch.optim.Adam)(list(model.parameters()), lr=lr)
 
+    # Uniformly random negatives are almost all obscure once there are millions of items, which teaches popularity
+    # and little else. With neg_power > 0 a share (neg_mix) of each pair's negatives is drawn in proportion to
+    # listeners ** neg_power instead, so the model has to tell well-known items apart from one another.
+    pools, seg_of, POOL = None, None, 1 << 24
+    if neg_power > 0:
+        counts = torch.bincount(I.long(), minlength=n_items).float()
+        seg_of = torch.zeros(n_items, dtype=torch.int64, device=dev)
+        for k, (a, b) in enumerate(segments):
+            seg_of[a:b] = k
+
+        def refresh_pools():
+            return torch.stack([a + torch.multinomial(counts[a:b].pow(neg_power) + 1e-9, POOL, replacement=True) for a, b in segments])
+
+        pools = refresh_pools()
+
     def sample_neg(pos: torch.Tensor, k: int) -> torch.Tensor:
         span = (hi[pos] - lo[pos]).unsqueeze(1)
-        return lo[pos].unsqueeze(1) + (torch.rand(len(pos), k, device=dev) * span).long().clamp_max(n_items - 1)
+        uni = lo[pos].unsqueeze(1) + (torch.rand(len(pos), k, device=dev) * span).long().clamp_max(n_items - 1)
+        k_pop = round(k * neg_mix) if pools is not None else 0
+        if not k_pop:
+            return uni
+        pop = pools[seg_of[pos].unsqueeze(1), torch.randint(0, POOL, (len(pos), k_pop), device=dev)]
+        return torch.cat([pop, uni[:, : k - k_pop]], 1)
 
     def auc() -> float:
         model.eval()
@@ -89,6 +110,8 @@ def train(u: np.ndarray, i: np.ndarray, plays: np.ndarray, n_users: int, n_items
             total += loss.item()
         if verbose:
             print(f"epoch {ep}  loss {total / steps:.4f}  held-out pairs ranked above a random item: {auc():.4f}", flush=True)
+        if pools is not None:
+            pools = refresh_pools()
         if on_epoch is not None:  # e.g. save a checkpoint, so a long run that is interrupted still leaves a model
             on_epoch(model, ep)
     return model.eval()

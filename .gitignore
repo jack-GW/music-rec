@@ -11,3 +11,6 @@ __pycache__/
 .ipynb_checkpoints/
 data/catalog.db*
 data/models/
+.venv-manim/
+video/media/
+video/*.mp4

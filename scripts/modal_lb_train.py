@@ -19,7 +19,7 @@ import modal
 app = modal.App("music-rec-lb-train")
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .pip_install("torch==2.5.1", "numpy", "pyarrow", "pandas")
+    .pip_install("torch==2.5.1", "numpy", "pyarrow", "pandas", "scikit-learn", "scipy")
     .add_local_file(Path(__file__).resolve().parents[1] / "src" / "musicrec" / "implicit.py", "/root/implicit.py")
 )
 vol = modal.Volume.from_name("music-rec-lb")
@@ -27,7 +27,9 @@ vol = modal.Volume.from_name("music-rec-lb")
 
 @app.function(image=image, gpu=["A100-80GB", "H100"], memory=120_000, cpu=8, volumes={"/vol": vol}, timeout=4 * 3600)
 def train(tag: str, d: int = 128, epochs: int = 4, min_album_users: int = 10, min_track_users: int = 10, batch: int = 1 << 19,
-          negatives: int = 16) -> dict:
+          negatives: int = 16, neg_power: float = 0.0, neg_mix: float = 0.5, out_name: str = "model", probe: dict | None = None) -> dict:
+    """`probe` (optional) is one listener's held-out test: album keys with ratings and artist groups, and song keys with
+    ratings. After every epoch the model is scored on it, so variants can be compared without downloading them."""
     import time
 
     import numpy as np
@@ -85,7 +87,7 @@ def train(tag: str, d: int = 128, epochs: int = 4, min_album_users: int = 10, mi
     def export(model, ep: int) -> None:
         """Write a complete, loadable model to the volume. Runs after every epoch."""
         V = np.c_[model.items.weight.detach().cpu().numpy(), model.bias.weight.detach().cpu().numpy()].astype(np.float16)
-        m = f"/vol/{tag}/model"
+        m = f"/vol/{tag}/{out_name}"
         os.makedirs(m, exist_ok=True)
         # Everything the laptop needs, in forms it can memory-map: vectors, their mean and spread over trained rows,
         # listeners per row, sorted key -> row tables (variants point at the row they were merged into), and names.
@@ -109,12 +111,42 @@ def train(tag: str, d: int = 128, epochs: int = 4, min_album_users: int = 10, mi
             json.dump(meta, fh)
         vol.commit()
         print(f"saved model after epoch {ep}", flush=True)
+        if probe:
+            try:  # the test must never be able to stop a training run
+                scores.append({"epoch": ep, **probe_scores(V.astype(np.float32))})
+            except Exception as e:
+                scores.append({"epoch": ep, "error": repr(e)[:200]})
+            print(out_name, scores[-1], flush=True)
+
+    scores = []
+    key_row = {"album": dict(zip(albums.album_key.to_numpy(np.uint64).tolist(), ca.tolist())),
+               "track": dict(zip(tracks.track_key.to_numpy(np.uint64).tolist(), (na + ct).tolist()))} if probe else {}
+
+    def probe_scores(V: np.ndarray) -> dict:
+        from scipy.stats import spearmanr
+        from sklearn.linear_model import RidgeCV
+        from sklearn.model_selection import GroupKFold
+
+        ar = [(key_row["album"].get(int(k)), y, g) for k, y, g in zip(probe["album_keys"], probe["album_y"], probe["album_g"])]
+        ar = [x for x in ar if x[0] is not None]
+        X, y, g = V[[x[0] for x in ar]], np.array([x[1] for x in ar], np.float32), np.array([x[2] for x in ar])
+        oof = np.zeros(len(y))
+        for a, b in GroupKFold(5).split(X, y, g):
+            mu_, sd_ = X[a].mean(0), X[a].std(0) + 1e-6
+            oof[b] = RidgeCV(alphas=np.logspace(-2, 4, 25)).fit((X[a] - mu_) / sd_, y[a]).predict((X[b] - mu_) / sd_)
+        sr = [(key_row["track"].get(int(k)), y_) for k, y_ in zip(probe["song_keys"], probe["song_y"])]
+        sr = [x for x in sr if x[0] is not None]
+        mu_, sd_ = X.mean(0), X.std(0) + 1e-6
+        fit = RidgeCV(alphas=np.logspace(-2, 4, 25)).fit((X - mu_) / sd_, y)
+        songs = fit.predict((V[[x[0] for x in sr]] - mu_) / sd_)
+        return {"albums": round(float(spearmanr(y, oof).statistic), 3), "songs": round(float(spearmanr([x[1] for x in sr], songs).statistic), 3),
+                "n_albums": len(ar), "n_songs": len(sr)}
 
     implicit.train(u, i, plays, len(users), na + nt, [(0, na), (na, na + nt)], d=d, epochs=epochs, batch=batch,
-                   negatives=negatives, dev="cuda", sparse=True, on_epoch=export)
+                   negatives=negatives, dev="cuda", sparse=True, on_epoch=export, neg_power=neg_power, neg_mix=neg_mix)
     vol.commit()
-    return {"listeners": int(len(users)), "albums": na, "tracks": nt, "pairs": int(len(u)), "d": d, "epochs": epochs,
-            "load_s": round(t1 - t0), "train_s": round(time.time() - t1)}
+    return {"listeners": int(len(users)), "albums": na, "tracks": nt, "pairs": int(len(u)), "d": d, "epochs": epochs, "out_name": out_name,
+            "neg_power": neg_power, "neg_mix": neg_mix, "probe": scores, "load_s": round(t1 - t0), "train_s": round(time.time() - t1)}
 
 
 @app.local_entrypoint()
