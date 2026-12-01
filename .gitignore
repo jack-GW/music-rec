@@ -16,3 +16,4 @@ video/media/
 video/*.mp4
 video/audio/
 .venv-tts/
+video/*.mp3
