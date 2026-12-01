@@ -2,6 +2,7 @@
 
 Usage: python scripts/train_hybrid.py --tag prod
        python scripts/train_hybrid.py --tag eval --holdout data/processed/john_aoty.parquet
+       python scripts/train_hybrid.py --tag bench --holdout-users data/cache/bench/test_users.npy
 With --holdout, every album in that file is removed from training, so vectors for those
 albums come from the tower alone: an honest test of albums the model has no ratings for.
 Writes data/models/hybrid_<tag>.npz (item vectors) and hybrid_<tag>.pt (weights).
@@ -20,6 +21,7 @@ from musicrec.load import ROOT
 ap = argparse.ArgumentParser()
 ap.add_argument("--tag", default="prod")
 ap.add_argument("--holdout", default="")
+ap.add_argument("--holdout-users", default="", help=".npy of user ids whose ratings are left out entirely (the benchmark's test users)")
 ap.add_argument("--epochs", type=int, default=12)
 ap.add_argument("--d", type=int, default=64)
 ap.add_argument("--emb", default="data/cache/aoty/qwen3_emb_8b.npy", help="text embeddings, one row per catalogue album")
@@ -27,6 +29,8 @@ args = ap.parse_args()
 
 EXT = ROOT / "data/external"
 R = pd.read_parquet(EXT / "aoty/ratings.parquet")
+if args.holdout_users:
+    R = R[~R.user.isin(np.load(args.holdout_users))]
 C = pd.read_parquet(EXT / "critics/ratings.parquet")
 C["user"] = pd.factorize(C.critic)[0] + R.user.max() + 1
 R = zscore_by_user(pd.concat([R, C[["user", "item", "rating"]]], ignore_index=True))

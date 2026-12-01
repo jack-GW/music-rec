@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -86,12 +87,14 @@ class Std:
 class Space:
     """Item vectors plus lookups between keys, rows and names."""
 
-    def __init__(self):
-        meta = json.loads((DIR / "meta.json").read_text())
-        self.V = Std(np.load(DIR / "items.npy", mmap_mode="r"), np.load(DIR / "mu.npy"), np.load(DIR / "sd.npy"))
+    def __init__(self, path=None):
+        """`path` is another model directory with the same files, e.g. a candidate to compare with the installed one."""
+        self.dir = d = Path(path) if path else DIR
+        meta = json.loads((d / "meta.json").read_text())
+        self.V = Std(np.load(d / "items.npy", mmap_mode="r"), np.load(d / "mu.npy"), np.load(d / "sd.npy"))
         self.n_albums = meta["n_albums"]
-        self.n_users = np.load(DIR / "n_users.npy", mmap_mode="r")
-        self._keys = {k: (np.load(DIR / f"{k}_keys.npy", mmap_mode="r"), np.load(DIR / f"{k}_rows.npy", mmap_mode="r")) for k in ("album", "track")}
+        self.n_users = np.load(d / "n_users.npy", mmap_mode="r")
+        self._keys = {k: (np.load(d / f"{k}_keys.npy", mmap_mode="r"), np.load(d / f"{k}_rows.npy", mmap_mode="r")) for k in ("album", "track")}
         # how much evidence an item needs before its vector is trusted, scaled to the size of the training data
         self.min_users, self.shrink_k = meta.get("min_users", 20), meta.get("shrink_k", 5.0)
         # Measured on held-out ratings, this space ranks about half as reliably as its fitted spread implies once it is
@@ -136,7 +139,7 @@ class Space:
         out = []
         for kind in ("albums", "tracks"):
             if kind not in self._names:
-                self._names[kind] = feather.read_table(DIR / f"{kind}.arrow", memory_map=True)
+                self._names[kind] = feather.read_table(self.dir / f"{kind}.arrow", memory_map=True)
             t = self._names[kind]
             r = t.column("row").to_numpy()
             pos = np.searchsorted(r, rows)

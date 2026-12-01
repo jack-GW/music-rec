@@ -99,6 +99,35 @@ it sounds; collaborative data gets close to a frontier LLM for free where rating
 the open problem is the long tail of albums nobody has rated, where the text tower is the
 only signal.
 
+### Many-listener benchmark
+
+One person's ratings cannot tell two models apart: on about 700 albums anything under 0.04 is
+noise. `scripts/bench_users.py` runs the same held-out-artist test over 1,500 Album of the Year
+users that neither model has seen (the ratings model is retrained without them as
+`hybrid_bench`). Scores are mean rank correlation per user, ± 0.005; differences between rows are
+paired and good to about ± 0.002. All on the 85,764 albums both spaces know.
+
+| How a listener's held-out artists are ranked | Listening model | Ratings model |
+|---|---|---|
+| Everyone else's average rating, no personalisation | 0.633 | 0.633 |
+| Taste vector by ridge regression (what the app does today) | 0.475 | 0.601 |
+| Taste vector with a prior learned from 3,000 other users | 0.543 | 0.653 |
+| Same, with the crowd's average as an extra input | 0.654 | 0.659 |
+
+What this shows:
+
+- The bar is the crowd's average, and it is high. Most of what looked like "predicting taste"
+  was predicting consensus; the personal part is worth about +0.02 to +0.03 on top.
+- How a listener is fitted matters more than anything tried on the item models. Replacing the
+  per-user ridge with a prior over taste vectors learned from other users (the typical listener,
+  plus the directions along which people really differ, fitted by EM) adds 0.05 to 0.07 with no
+  retraining, and its predictions come out calibrated (slope 0.92 to 0.97).
+- The listening space does contain the crowd's opinion: one linear map from its vectors predicts
+  an album's average rating on unseen artists at 0.76. A single listener's few hundred ratings
+  are just too few to find that direction alone, which is what the learned prior supplies.
+- Putting both spaces side by side is no better than the ratings space alone (0.652), and
+  mapping listening vectors into the ratings space is no better than using them directly (0.476).
+
 ## Run it
 
 ```
